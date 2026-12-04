@@ -63,4 +63,7 @@ network integration: `cargo test -p ytm -- --ignored`.
 License: GPL-3.0-or-later (same as the project it re-implements).
 
 ## Signing in (optional)
-Settings → Account → *Sign in with Google*. Your password goes only to Google's own page; the session cookies are stored encrypted with Windows DPAPI at `%APPDATA%\SpotRust\session.bin` and sent only to youtube.com. *Sign out* deletes them. Whether signing in clears YouTube's "confirm you're not a bot" check can't be guaranteed.
+Settings → Account → *Sign in with Google*. Your password goes only to Google's own page; the session cookies are stored encrypted with Windows DPAPI at `%APPDATA%\SpotRust\session.bin` and sent only to youtube.com. The sign-in browser profile is kept for the web player. *Sign out* deletes both.
+
+## When YouTube blocks a track
+If YouTube's bot check refuses the direct audio, Spot-Rust plays that track through YouTube Music's own page in a hidden window (Settings → *Web player* can show it for troubleshooting). Sign in for your own account there; free accounts may hear ads.

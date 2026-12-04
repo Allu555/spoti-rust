@@ -3,7 +3,8 @@
 //! go straight from the browser into DPAPI-encrypted storage without crossing a pipe.
 //!
 //! The user types their password into Google's real login page; this program never sees it.
-//! Only the resulting session cookies for music.youtube.com are kept.
+//! The session cookies for music.youtube.com are saved encrypted, and the browser profile is kept for the
+//! web player (see webchild.rs); signing out deletes both.
 
 use crate::secure;
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ pub fn run() -> i32 {
     use wry::{WebContext, WebViewBuilder};
 
     // Start from a clean profile so a leftover Google login can't be picked up silently,
-    // and the user chooses the account explicitly.
+    // and the user chooses the account explicitly. (Signing in is only offered while signed out.)
     let dir = secure::webview_dir();
     let _ = std::fs::remove_dir_all(&dir);
     if std::fs::create_dir_all(&dir).is_err() {
@@ -78,7 +79,10 @@ pub fn run() -> i32 {
                             }
                         };
                         log(&format!("done code={code}"));
-                        let _ = std::fs::remove_dir_all(&dir); // no long-lived Google login left behind
+                        // Keep the profile: the web player reuses this signed-in browser profile.
+                        if code != 0 {
+                            let _ = std::fs::remove_dir_all(&dir);
+                        }
                         std::process::exit(code);
                     }
                 } else {

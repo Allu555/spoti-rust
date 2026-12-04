@@ -115,10 +115,20 @@ password; once the browser lands on music.youtube.com with a session, only that 
 read and encrypted with **Windows DPAPI** (bound to your Windows user, plus an app-specific
 entropy) into `%APPDATA%\SpotRust\session.bin`. The login browser profile is wiped before and
 after. Requests use `SAPISIDHASH` auth and the cookies are attached **only** to the two YouTube API
-hosts. Sign out deletes the file. A session counts only if YouTube's `account_menu` confirms it;
+hosts. Sign out deletes the file. The browser profile used for sign-in is kept (Edge WebView2 encrypts its own cookies in it) so the web player below can reuse the login; sign-out deletes the profile and `session.bin`. A session counts only if YouTube's `account_menu` confirms it;
 a rejected session is deleted automatically.
 **Unverified:** whether being signed in clears the bot check on the native-client player
 endpoint. If YouTube still refuses, the app says so explicitly.
+
+### Web-player fallback
+YouTube's bot check refuses the native identities per network, and the web player endpoint needs a
+BotGuard proof-of-humanity token that only YouTube's own scripts can mint (**measured**: signed-in
+`WEB_REMIX` answers "The page needs to be reloaded"). So when the direct request is refused, the
+track plays through music.youtube.com itself in a hidden WebView2 window (child process
+`spot-rust --web-player`, commands on stdin, JSON events on stdout, exits when the app closes).
+It is the real YouTube player under the user's own account; nothing is extracted or re-streamed.
+**Measured:** a previously blocked track played there (muted test, position advancing). Free
+accounts get YouTube's ads there (the app shows no position during an ad and never skips it).
 
 ### Legal note
 Like the original, this talks to an unofficial API and is not affiliated with YouTube

@@ -21,10 +21,11 @@ fn session_path() -> PathBuf {
     data_dir().join("session.bin")
 }
 
-/// Where the login window keeps its browser profile. Wiped before and after every sign-in.
+/// The browser profile shared by the sign-in window and the web player (Edge WebView2 encrypts its own
+/// cookies there). Created by sign-in, deleted by sign-out.
 pub fn webview_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("SpotRust").join("login-webview")
+    base.join("SpotRust").join("web-profile")
 }
 
 #[cfg(windows)]

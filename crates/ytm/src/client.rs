@@ -86,13 +86,30 @@ impl Unplayable {
     pub fn explain(&self) -> String {
         let r = self.reason.to_lowercase();
         if r.contains("not a bot") {
-            "YouTube is asking this network/session to prove it's not a bot, so it won't serve audio right now. Signing in does not fix this for the audio requests; waiting a while or changing network can.".into()
+            "YouTube is asking this network/session to prove it's not a bot, so it won't serve audio right now. The direct audio request was refused.".into()
         } else if r.contains("age") {
             "This track is age-restricted. It needs a signed-in account (Settings → Account).".into()
         } else {
             format!("YouTube won't play this track ({}: {})", self.status, self.reason)
         }
     }
+}
+
+/// YouTube refused to hand out the audio for this track to a native client (bot check, age, ...).
+/// The app reacts by playing the track through YouTube Music's own web page instead.
+#[derive(Debug)]
+pub struct Blocked(pub String);
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Blocked {}
+
+pub fn is_blocked(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Blocked>().is_some()
 }
 
 impl std::fmt::Display for Unplayable {
@@ -351,11 +368,7 @@ impl Client {
                     // answer about this track and this session, not a quirk of one client.
                     // Asking again as a different client would be working around it, so stop.
                     if let Some(v) = e.downcast_ref::<Unplayable>() {
-                        let mut m = v.explain();
-                        if self.is_signed_in() {
-                            m = format!("YouTube refused this track even though you're signed in: {} ({}). The audio requests can't use your session; waiting or changing network is what helps.", v.reason, v.status);
-                        }
-                        return Err(anyhow!(m));
+                        return Err(anyhow::Error::new(Blocked(v.explain())));
                     }
                     self.benched.lock().unwrap().insert(id.name, now() + 600);
                     errors.push(format!("{}: {msg}", id.name));

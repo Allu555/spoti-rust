@@ -339,8 +339,8 @@ impl App {
             let _ = btn_row;
 
             // seek row
-            let dur = self.player.duration().max(self.now.as_ref().and_then(|n| n.duration).unwrap_or(0) as f64);
-            let pos = self.seek_drag.get().unwrap_or_else(|| self.player.position()).min(dur.max(0.0));
+            let dur = self.p_dur().max(self.now.as_ref().and_then(|n| n.duration).unwrap_or(0) as f64);
+            let pos = self.seek_drag.get().unwrap_or_else(|| self.p_pos()).min(dur.max(0.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let label_w = 40.0;
@@ -1285,6 +1285,14 @@ impl App {
                 }
             }
             ui.add_space(10.0);
+            self.heading(ui, "Web player");
+            ui.label(RichText::new("When YouTube refuses to give this app a track's audio (its bot check), the track plays through YouTube Music's own page in a hidden window, using your signed-in account. Free accounts may hear ads there.").color(MUTED));
+            ui.add_space(6.0);
+            let (label, want) = if self.web_show { ("Hide web player window", false) } else { ("Show web player window (troubleshooting)", true) };
+            if self.pill(ui, label, false).clicked() {
+                self.push(Act::WebWindow(want));
+            }
+            ui.add_space(10.0);
             self.heading(ui, "Your data");
             ui.label(RichText::new(format!("Likes, saved items, history and settings are stored on this PC in {}", crate::library::data_dir().display())).color(MUTED));
             ui.add_space(6.0);
@@ -1341,7 +1349,7 @@ impl App {
     }
 
     fn lyric_lines(&self, ui: &mut Ui, l: &Lyrics) {
-        let pos = self.player.position();
+        let pos = self.p_pos();
         if l.synced.is_empty() {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(8.0);

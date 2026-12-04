@@ -8,6 +8,9 @@ mod media;
 mod secure;
 mod theme;
 mod views;
+mod web;
+#[cfg(windows)]
+mod webchild;
 
 use audio::State as PlayState;
 use eframe::egui;
@@ -66,6 +69,7 @@ pub enum Act {
     ClearHistory,
     SignIn,
     SignOut,
+    WebWindow(bool),
 }
 
 #[derive(Clone)]
@@ -95,6 +99,8 @@ pub enum Msg {
     Account(Result<ytm::AccountInfo, String>),
     /// The sign-in window process exited with this code (0 = session saved).
     LoginDone(i32),
+    /// YouTube refused the direct audio for this load; play it through the web player instead.
+    Blocked(u64, String),
 }
 
 pub const HOME_PARTS: usize = 4;
@@ -108,6 +114,11 @@ pub struct App {
     pub imgs: images::ImageCache,
     pub lib: Library,
     pub auth: AuthState,
+    web: Option<web::WebPlayer>,
+    /// The current track is playing through the web player rather than the native one.
+    pub web_on: bool,
+    pub web_show: bool,
+    blocked_note: String,
 
     // navigation
     pub route: Route,
@@ -175,6 +186,10 @@ impl App {
             imgs,
             lib,
             auth: AuthState::SignedOut,
+            web: None,
+            web_on: false,
+            web_show: false,
+            blocked_note: String::new(),
             route: Route::Home,
             back: vec![],
             fwd: vec![],
@@ -257,6 +272,8 @@ impl App {
         }
         #[cfg(windows)]
         {
+            self.web_stop();
+            self.web = None; // the sign-in window needs the browser profile to itself
             self.auth = AuthState::SigningIn;
             let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
             std::thread::spawn(move || {
@@ -497,6 +514,7 @@ impl App {
                     self.loading = false;
                     match r {
                         Ok(bytes) => {
+                            self.web_on = false;
                             self.player.load(bytes, 0.0, true);
                             self.after_started();
                         }
@@ -505,6 +523,13 @@ impl App {
                             self.player.stop();
                         }
                     }
+                }
+                Msg::Blocked(g, note) => {
+                    if g != self.load_gen {
+                        continue;
+                    }
+                    self.blocked_note = note;
+                    self.start_web();
                 }
                 Msg::Prefetch(id, r) => {
                     self.prefetching.remove(&id);
@@ -623,6 +648,7 @@ impl App {
         self.loading = true;
         self.error = None;
         self.player.stop();
+        self.web_stop();
         self.lib.push_recent(&item);
 
         // lyrics
@@ -645,8 +671,11 @@ impl App {
         } else {
             let id = item.id.clone();
             self.spawn(move |yt, tx| {
-                let r = yt.fetch_audio(&id, None).map(|(_, b)| Arc::new(b)).map_err(|e| format!("{e:#}"));
-                let _ = tx.send(Msg::Audio(g, r));
+                let _ = match yt.fetch_audio(&id, None) {
+                    Ok((_, b)) => tx.send(Msg::Audio(g, Ok(Arc::new(b)))),
+                    Err(e) if ytm::is_blocked(&e) => tx.send(Msg::Blocked(g, format!("{e:#}"))),
+                    Err(e) => tx.send(Msg::Audio(g, Err(format!("{e:#}")))),
+                };
             });
         }
     }
@@ -707,16 +736,158 @@ impl App {
         }
     }
 
+    // ───────────────── playback facade (native player or web player) ─────────────────
+
+    pub fn p_state(&self) -> PlayState {
+        match (&self.web, self.web_on) {
+            (Some(w), true) => {
+                if w.ended {
+                    PlayState::Ended
+                } else if !w.state.seen {
+                    PlayState::Idle
+                } else if w.state.paused {
+                    PlayState::Paused
+                } else {
+                    PlayState::Playing
+                }
+            }
+            (None, true) => PlayState::Idle,
+            _ => self.player.state(),
+        }
+    }
+
+    pub fn p_pos(&self) -> f64 {
+        match (&self.web, self.web_on) {
+            (Some(w), true) => if w.state.ad { 0.0 } else { w.state.t },
+            (None, true) => 0.0,
+            _ => self.player.position(),
+        }
+    }
+
+    pub fn p_dur(&self) -> f64 {
+        match (&self.web, self.web_on) {
+            (Some(w), true) => if w.state.ad { 0.0 } else { w.state.d },
+            (None, true) => 0.0,
+            _ => self.player.duration(),
+        }
+    }
+
+    fn p_toggle(&mut self) {
+        if self.web_on {
+            let paused = self.web.as_ref().map(|w| w.state.paused).unwrap_or(false);
+            if let Some(w) = self.web.as_mut() {
+                w.send(if paused { "play" } else { "pause" });
+                w.state.paused = !paused;
+            }
+        } else {
+            self.player.toggle();
+        }
+    }
+
+    fn p_seek(&mut self, t: f64) {
+        if self.web_on {
+            if let Some(w) = self.web.as_mut() {
+                w.send(&format!("seek {t}"));
+                w.state.t = t;
+            }
+        } else {
+            self.player.seek(t);
+        }
+    }
+
+    fn web_stop(&mut self) {
+        if let Some(w) = self.web.as_mut() {
+            w.stop_track();
+        }
+        self.web_on = false;
+    }
+
+    /// Play the current track through YouTube Music's own web page (hidden), as a fallback.
+    fn start_web(&mut self) {
+        let Some(id) = self.now.as_ref().map(|n| n.id.clone()) else { return };
+        #[cfg(windows)]
+        {
+            if self.web.is_none() {
+                match web::WebPlayer::spawn(self.ctx.clone(), self.lib.volume) {
+                    Ok(mut w) => {
+                        if self.web_show {
+                            w.send("show");
+                        }
+                        self.web = Some(w);
+                    }
+                    Err(e) => {
+                        self.loading = false;
+                        self.error = Some(format!("{} The web player couldn't start: {e}", self.blocked_note));
+                        return;
+                    }
+                }
+            }
+            if let Some(w) = self.web.as_mut() {
+                w.load(&id);
+            }
+            self.web_on = true; // `loading` stays true until the page reports the track playing
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = id;
+            self.loading = false;
+            self.error = Some(self.blocked_note.clone());
+        }
+    }
+
+    fn poll_web(&mut self) {
+        let Some(w) = self.web.as_mut() else { return };
+        let events = w.poll();
+        let mut dead: Option<String> = None;
+        for ev in events {
+            match ev {
+                web::WebEvent::Info { signed_in } => {
+                    if !signed_in && matches!(self.auth, AuthState::SignedIn(_)) {
+                        self.auth = AuthState::Failed("Sign in again so the web player can use your account.".into());
+                    }
+                }
+                web::WebEvent::Error(m) => dead = Some(m),
+                _ => {}
+            }
+        }
+        if let Some(m) = dead {
+            self.web = None;
+            if self.web_on {
+                self.web_on = false;
+                self.loading = false;
+                self.error = Some(format!("{} Web player: {m}", self.blocked_note));
+            }
+            return;
+        }
+        if self.web_on && self.loading {
+            let (seen, d, waited) = match &self.web {
+                Some(w) => (w.state.seen, w.state.d, w.requested_at.elapsed()),
+                None => return,
+            };
+            if seen && d > 1.0 {
+                self.loading = false;
+                self.error = None;
+            } else if waited > std::time::Duration::from_secs(40) {
+                self.loading = false;
+                self.error = Some(format!(
+                    "{} The web player fallback didn't start this track either. Settings → \"Show web player window\" shows what YouTube Music is displaying.",
+                    self.blocked_note
+                ));
+                self.web_stop();
+            }
+        }
+    }
+
     fn prev(&mut self) {
-        if self.player.position() > 3.0 {
-            self.player.seek(0.0);
+        if self.p_pos() > 3.0 {
+            self.p_seek(0.0);
             return;
         }
         if let Some(j) = self.history.pop() {
             self.cur = Some(j);
             self.start_current();
         } else if self.cur.is_some() {
-            self.player.seek(0.0);
+            self.p_seek(0.0);
         }
     }
 
@@ -757,14 +928,18 @@ impl App {
                 }
                 Act::Toggle => {
                     if self.now.is_some() && !self.loading {
-                        self.player.toggle()
+                        self.p_toggle()
                     }
                 }
                 Act::Next => self.next(false),
                 Act::Prev => self.prev(),
-                Act::Seek(t) => self.player.seek(t),
+                Act::Seek(t) => self.p_seek(t),
                 Act::Volume(v) => {
                     self.player.set_volume(v);
+                    if let Some(w) = self.web.as_mut() {
+                        w.volume = v;
+                        w.send(&format!("volume {v}"));
+                    }
                     self.lib.volume = v;
                 }
                 Act::ToggleLike(item) => self.lib.toggle_like(&item),
@@ -826,7 +1001,15 @@ impl App {
                     self.lib.save();
                 }
                 Act::SignIn => self.start_login(),
+                Act::WebWindow(on) => {
+                    self.web_show = on;
+                    if let Some(w) = self.web.as_mut() {
+                        w.send(if on { "show" } else { "hide" });
+                    }
+                }
                 Act::SignOut => {
+                    self.web_stop();
+                    self.web = None; // release the browser profile before deleting it
                     self.yt.set_auth(None);
                     secure::clear();
                     self.auth = AuthState::SignedOut;
@@ -852,7 +1035,7 @@ impl App {
 
     /// Whole-queue state used by the player bar.
     pub fn play_state(&self) -> PlayState {
-        self.player.state()
+        self.p_state()
     }
 }
 
@@ -860,12 +1043,13 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.imgs.pump();
         self.drain_messages();
+        self.poll_web();
 
         // track ended -> next
-        if !self.loading && self.player.state() == PlayState::Ended {
+        if !self.loading && self.p_state() == PlayState::Ended {
             self.next(true);
         }
-        if self.player.state() == PlayState::Failed {
+        if !self.web_on && self.player.state() == PlayState::Failed {
             if let Some(e) = self.player.take_error() {
                 self.error = Some(format!("Playback failed: {e}"));
             }
@@ -905,7 +1089,7 @@ impl eframe::App for App {
                 if ctrl {
                     self.push(if right { Act::Next } else { Act::Prev });
                 } else if self.now.is_some() {
-                    let t = self.player.position() + if right { 5.0 } else { -5.0 };
+                    let t = self.p_pos() + if right { 5.0 } else { -5.0 };
                     self.push(Act::Seek(t.max(0.0)));
                 }
             }
@@ -920,14 +1104,14 @@ impl eframe::App for App {
             for cmd in media.poll() {
                 use media::MediaCmd::*;
                 match cmd {
-                    Play if self.player.state() == PlayState::Paused => self.push(Act::Toggle),
-                    Pause if self.player.state() == PlayState::Playing => self.push(Act::Toggle),
+                    Play if self.p_state() == PlayState::Paused => self.push(Act::Toggle),
+                    Pause if self.p_state() == PlayState::Playing => self.push(Act::Toggle),
                     Toggle => self.push(Act::Toggle),
                     Next => self.push(Act::Next),
                     Prev => self.push(Act::Prev),
-                    Stop if self.player.state() == PlayState::Playing => self.push(Act::Toggle),
+                    Stop if self.p_state() == PlayState::Playing => self.push(Act::Toggle),
                     SeekTo(t) => self.push(Act::Seek(t)),
-                    SeekBy(d) => self.push(Act::Seek((self.player.position() + d).max(0.0))),
+                    SeekBy(d) => self.push(Act::Seek((self.p_pos() + d).max(0.0))),
                     _ => {}
                 }
             }
@@ -938,13 +1122,13 @@ impl eframe::App for App {
         let acts = std::mem::take(&mut *self.acts.borrow_mut());
         self.apply(acts);
 
-        let (st, pos, dur) = (self.player.state(), self.player.position(), self.player.duration());
+        let (st, pos, dur) = (self.p_state(), self.p_pos(), self.p_dur());
         if let Some(media) = &mut self.media {
             media.sync(self.now.as_ref(), st, pos, dur);
         }
 
         // keep the clock moving while audio plays
-        if self.player.state() == PlayState::Playing || self.loading {
+        if self.p_state() == PlayState::Playing || self.loading {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         // Only when it changes: a viewport command every frame keeps the event loop spinning.
@@ -960,6 +1144,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.lib.save();
+        self.web = None;
     }
 }
 
@@ -967,6 +1152,10 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--login-window") {
         std::process::exit(login::run());
+    }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--web-player") {
+        std::process::exit(webchild::run());
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

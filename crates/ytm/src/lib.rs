@@ -7,7 +7,7 @@ pub mod model;
 pub mod parse;
 
 pub use auth::{AccountInfo, Auth};
-pub use client::{Client, SearchFilter};
+pub use client::{is_blocked, Blocked, Client, SearchFilter};
 pub use model::*;
 
 impl Client {
