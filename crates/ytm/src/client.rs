@@ -86,7 +86,7 @@ impl Unplayable {
     pub fn explain(&self) -> String {
         let r = self.reason.to_lowercase();
         if r.contains("not a bot") {
-            "YouTube is asking this network/session to prove it's not a bot, so it won't serve audio right now. Signing in (Settings → Account) can help; so can waiting a while or changing network.".into()
+            "YouTube is asking this network/session to prove it's not a bot, so it won't serve audio right now. Signing in does not fix this for the audio requests; waiting a while or changing network can.".into()
         } else if r.contains("age") {
             "This track is age-restricted. It needs a signed-in account (Settings → Account).".into()
         } else {
@@ -331,7 +331,7 @@ impl Client {
                     if let Some(v) = e.downcast_ref::<Unplayable>() {
                         let mut m = v.explain();
                         if self.is_signed_in() {
-                            m = format!("You're signed in, but YouTube still refused this track: {} ({})", v.reason, v.status);
+                            m = format!("YouTube refused this track even though you're signed in: {} ({}). The audio requests can't use your session; waiting or changing network is what helps.", v.reason, v.status);
                         }
                         return Err(anyhow!(m));
                     }
@@ -351,14 +351,13 @@ impl Client {
             "racyCheckOk": true,
         });
         // No `adPlaybackContext`: it caps the stream at ~70 s.
+        // Deliberately NOT authenticated: the native app identities (ANDROID_VR / IOS / VISIONOS) reject web
+        // session cookies and SAPISIDHASH with HTTP 400, so sending them breaks playback outright.
         let resp = self
-            .with_auth(
-                self.http
-                    .post(PLAYER_URL)
-                    .header("User-Agent", id.ua)
-                    .header("Content-Type", "application/json"),
-                "https://www.youtube.com",
-            )
+            .http
+            .post(PLAYER_URL)
+            .header("User-Agent", id.ua)
+            .header("Content-Type", "application/json")
             .body(body.to_string())
             .send()?;
         let status = resp.status();

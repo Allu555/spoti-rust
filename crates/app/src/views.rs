@@ -1277,7 +1277,7 @@ impl App {
                         ui.label(RichText::new(e.clone()).color(Color32::from_rgb(255, 130, 130)));
                         ui.add_space(4.0);
                     }
-                    ui.label(RichText::new("Not signed in. Signing in with your own Google account helps with age-restricted tracks and YouTube's \"confirm you're not a bot\" check. You type your password into Google's own page; Spot-Rust never sees it.").color(MUTED));
+                    ui.label(RichText::new("Not signed in. Signing in links your own Google account (name shown here, and your account is used for YouTube Music pages). It does not currently unlock audio that YouTube blocks with its bot check. You type your password into Google's own page; Spot-Rust never sees it.").color(MUTED));
                     ui.add_space(6.0);
                     if self.pill(ui, "Sign in with Google", true).clicked() {
                         self.push(Act::SignIn);
