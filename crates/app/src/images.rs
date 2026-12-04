@@ -94,7 +94,9 @@ fn fetch(http: &reqwest::blocking::Client, ctx: &egui::Context, url: &str) -> Op
         g += px[1] as u32;
         b += px[2] as u32;
     }
-    let avg = Color32::from_rgb((r / 64) as u8, (g / 64) as u8, (b / 64) as u8);
+    // Monochrome theme: keep only the brightness of the artwork, never its colour.
+    let lum = ((r * 30 + g * 59 + b * 11) / 100 / 64) as u8;
+    let avg = Color32::from_rgb(lum, lum, lum);
 
     let ci = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
     Some((ctx.load_texture(url, ci, TextureOptions::LINEAR), avg))

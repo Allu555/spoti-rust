@@ -1,0 +1,18 @@
+<!doctype html><meta charset=utf8><script src=common.js></script><style>
+*{box-sizing:border-box;margin:0}body{width:1440px;height:900px;font-family:Segoe UI,Inter,sans-serif;color:#1d1d1f;background:#fff;position:relative;overflow:hidden}
+.side{position:absolute;left:0;top:0;bottom:0;width:240px;background:#f5f5f7;border-right:1px solid #e5e5ea;padding:22px 16px}
+.logo{display:flex;gap:10px;align-items:center;font-weight:700;font-size:19px;margin:0 6px 22px}.logo i{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,#ff3b6b,#703cff)}
+.s{padding:9px 10px;border-radius:8px;font-size:14.5px;margin-bottom:2px}.on{background:#e8e8ed;color:#ff2d55;font-weight:600}.lab{font-size:11px;color:#86868b;margin:20px 10px 6px;font-weight:600;letter-spacing:.5px}
+.top{position:absolute;left:240px;right:0;top:0;height:64px;display:flex;align-items:center;padding:0 40px;gap:14px}.search{width:340px;height:34px;border-radius:9px;background:#f0f0f3;padding:8px 12px;color:#86868b;font-size:13.5px}
+.main{position:absolute;left:280px;right:40px;top:76px;bottom:100px;overflow:hidden}
+h1{font-size:34px;font-weight:700;margin-bottom:18px}h3{font-size:21px;margin:26px 0 14px}
+.row{display:flex;gap:22px}.card{width:196px}.card .c{height:196px;border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.18)}.card b{display:block;margin-top:10px;font-size:14px}.card span{font-size:13px;color:#86868b}
+.feat{display:flex;gap:22px}.f{flex:1;height:230px;border-radius:14px;padding:22px;color:#fff;position:relative}.f small{opacity:.85;font-weight:600;font-size:11px;letter-spacing:1px}.f h2{font-size:28px;margin-top:6px}
+.player{position:absolute;left:240px;right:0;bottom:0;height:84px;background:rgba(246,246,248,.96);border-top:1px solid #e5e5ea;display:flex;align-items:center;padding:0 32px;gap:18px}
+.bar{width:420px;height:4px;border-radius:2px;background:#d1d1d6;position:relative}.bar:after{content:"";position:absolute;left:0;top:0;bottom:0;width:34%;background:#86868b;border-radius:2px}
+</style><body>
+<div class=side><div class=logo><i></i>Spot-Rust</div><div class="s on">⌂&nbsp; Home</div><div class=s>▦&nbsp; Browse</div><div class=s>♫&nbsp; Library</div><div class=s>≡&nbsp; Queue</div><div class=lab>PLAYLISTS</div><div class=s>Chill mix</div><div class=s>Workout</div><div class=s>Tamil hits</div></div>
+<div class=top><div class=search>🔍&nbsp; Search</div></div>
+<div class=main><h1>Home</h1><div class=feat><div class=f style="background:linear-gradient(135deg,#ff5f6d,#ffc371)"><small>MADE FOR YOU</small><h2>Evening mix</h2></div><div class=f style="background:linear-gradient(135deg,#7f00ff,#e100ff)"><small>NEW</small><h2>Fresh finds</h2></div><div class=f style="background:linear-gradient(135deg,#00c6ff,#0072ff)"><small>TRENDING</small><h2>Top charts</h2></div></div>
+<h3>Recently played</h3><div class=row><script>for(let i=0;i<6;i++)document.write(`<div class=card><div class=c style="background:linear-gradient(135deg,${art[i][0]},${art[i][1]})"></div><b>${songs[i][0]}</b><span>${songs[i][1].split(',')[0]}</span></div>`)</script></div></div>
+<div class=player><span>⇄</span><span>⏮</span><span style="font-size:26px">⏵</span><span>⏭</span><script>document.write(cover(0,48,6))</script><div style="width:230px"><b style="font-size:14px">Gehra Hua</b><br><span style="font-size:12.5px;color:#86868b">Arijit Singh</span></div><div class=bar></div><span style="font-size:12px;color:#86868b">1:18 / 3:51</span><span style="margin-left:auto">🔊</span></div></body>

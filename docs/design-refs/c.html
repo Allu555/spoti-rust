@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf8><script src=common.js></script><style>
+*{box-sizing:border-box;margin:0}body{width:1440px;height:900px;font-family:Segoe UI,Inter,sans-serif;color:#fff;background:#000;position:relative;overflow:hidden;padding:8px}
+.pane{position:absolute;top:8px;bottom:96px;border-radius:14px;background:#121212;overflow:hidden}
+.lib{left:8px;width:300px;padding:18px}.mid{left:316px;right:376px;background:linear-gradient(#3a1d5c 0,#121212 330px)}.np{right:8px;width:360px;padding:20px}
+.lib h4{font-size:15px;margin-bottom:16px;color:#c8c8c8}.li{display:flex;gap:12px;align-items:center;margin-bottom:10px;padding:6px;border-radius:8px}.li:hover{background:#1f1f1f}.li b{font-size:14px;display:block}.li span{font-size:12px;color:#a7a7a7}
+.chips{display:flex;gap:8px;margin:0 0 16px}.chip{padding:6px 14px;border-radius:20px;background:#2a2a2a;font-size:13px}.chip.on{background:#ff3b6b}
+.mid{padding:24px 28px}.top{display:flex;gap:12px;margin-bottom:26px}.srch{flex:1;height:44px;border-radius:22px;background:rgba(255,255,255,.1);padding:12px 20px;color:#bbb;font-size:14px}
+.quick{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:28px}.q{display:flex;align-items:center;gap:12px;background:rgba(255,255,255,.08);border-radius:8px;overflow:hidden;height:62px;font-weight:600;font-size:14px}
+h3{font-size:22px;margin:0 0 14px}.row{display:flex;gap:16px}.card{width:170px;padding:12px;border-radius:10px;background:#181818}.card .c{height:146px;border-radius:8px;margin-bottom:10px}.card b{font-size:14px;display:block}.card span{font-size:12.5px;color:#a7a7a7}
+.np .big{height:320px;border-radius:12px;margin:10px 0 18px}.np h2{font-size:22px}.np p{color:#a7a7a7;font-size:14px;margin-top:4px}.ly{margin-top:22px;border-radius:12px;padding:16px;background:linear-gradient(135deg,#ff3b6b,#703cff);font-size:19px;font-weight:700;line-height:1.5}
+.player{position:absolute;left:8px;right:8px;bottom:8px;height:80px;display:flex;align-items:center;padding:0 16px;gap:14px}
+.bar{width:520px;height:4px;border-radius:2px;background:#4d4d4d;position:relative}.bar:after{content:"";position:absolute;left:0;top:0;bottom:0;width:34%;background:#fff;border-radius:2px}
+.play{width:40px;height:40px;border-radius:50%;background:#fff;color:#000;display:grid;place-items:center}
+</style><body>
+<div class="pane lib"><div style="display:flex;gap:10px;align-items:center;font-weight:700;margin-bottom:18px"><div style="width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,#ff3b6b,#703cff)"></div>Spot-Rust</div><h4>Your Library</h4><div class=chips><div class="chip on">Playlists</div><div class=chip>Artists</div><div class=chip>Albums</div></div>
+<script>for(let i=0;i<7;i++)document.write(`<div class=li>${cover(i,50,6)}<div><b>${songs[i][0]}</b><span>Playlist · you</span></div></div>`)</script></div>
+<div class="pane mid"><div class=top><div class=srch>🔍&nbsp; What do you want to play?</div></div><h3 style="font-size:30px;margin-bottom:18px">Good evening</h3>
+<div class=quick><script>for(let i=0;i<6;i++)document.write(`<div class=q>${cover(i,62,0)}${songs[i][0]}</div>`)</script></div>
+<h3>Made for you</h3><div class=row><script>for(let i=0;i<5;i++)document.write(`<div class=card><div class=c style="background:linear-gradient(135deg,${art[i+1][0]},${art[i+1][1]})"></div><b>Mix ${i+1}</b><span>${songs[i][1].split(',')[0]} and more</span></div>`)</script></div></div>
+<div class="pane np"><div style="color:#a7a7a7;font-size:13px">Now playing</div><div class=big style="background:linear-gradient(135deg,#ff5f6d,#ffc371)"></div><h2>Gehra Hua</h2><p>Arijit Singh, Shashwat Sachdev</p><div class=ly>Lyrics follow the song,<br>line by line…</div></div>
+<div class=player><script>document.write(cover(0,56,6))</script><div style="width:200px"><b style="font-size:14px">Gehra Hua</b><br><span style="font-size:12px;color:#a7a7a7">Arijit Singh</span></div><div style="margin-left:140px;display:flex;gap:18px;align-items:center">⇄ ⏮<div class=play>▶</div>⏭ ↻</div><span style="font-size:12px;color:#a7a7a7">1:18</span><div class=bar></div><span style="font-size:12px;color:#a7a7a7">3:51</span></div></body>

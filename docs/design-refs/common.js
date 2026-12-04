@@ -1,0 +1,3 @@
+const art=[["#ff5f6d","#ffc371"],["#7f00ff","#e100ff"],["#00c6ff","#0072ff"],["#f857a6","#ff5858"],["#11998e","#38ef7d"],["#fc4a1a","#f7b733"],["#8e2de2","#4a00e0"],["#ee0979","#ff6a00"]];
+const songs=[["Gehra Hua","Arijit Singh, Shashwat Sachdev","3:51"],["Rathinamo","Saurav Srisan","3:10"],["Johny Mone Johnee","Dulquer Salman","3:22"],["Hayyoda x Remo BGM","Jenushan","1:04"],["Aathma Raama","Brodha V","3:45"],["Aayiram Aura","Fejo","2:58"],["Thoominnal","Haricharan","4:12"],["One Name (Jailer 2)","Anirudh","3:30"]];
+function cover(i,s=48,r=10){const a=art[i%art.length];return `<div style="width:${s}px;height:${s}px;border-radius:${r}px;flex:none;background:linear-gradient(135deg,${a[0]},${a[1]})"></div>`}

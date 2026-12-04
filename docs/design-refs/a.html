@@ -1,0 +1,24 @@
+<!doctype html><meta charset=utf8><script src=common.js></script><style>
+*{box-sizing:border-box;margin:0}body{width:1440px;height:900px;font-family:Segoe UI,Inter,sans-serif;color:#fff;background:#0b0a14;position:relative;overflow:hidden}
+.glow{position:absolute;border-radius:50%;filter:blur(120px);opacity:.55}
+.side{position:absolute;left:24px;top:24px;bottom:24px;width:230px;border-radius:24px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);padding:22px;backdrop-filter:blur(30px)}
+.logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:20px;margin-bottom:28px}.logo i{width:34px;height:34px;border-radius:11px;background:linear-gradient(135deg,#ff3b6b,#703cff)}
+.nav div{padding:12px 14px;border-radius:14px;margin-bottom:4px;color:#b6b3cc;font-size:15px}.nav .on{background:linear-gradient(90deg,rgba(255,59,107,.25),rgba(112,60,255,.25));color:#fff}
+.main{position:absolute;left:278px;right:24px;top:24px;bottom:120px;overflow:hidden}
+.search{height:46px;width:420px;border-radius:23px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);padding:12px 20px;color:#9a97b5;font-size:14px}
+.hero{margin-top:22px;height:250px;border-radius:28px;background:linear-gradient(120deg,#ff3b6b 0%,#a23cff 55%,#3c6bff 100%);padding:34px;position:relative;overflow:hidden}
+.hero h1{font-size:44px;margin:8px 0 6px}.hero small{letter-spacing:2px;opacity:.85;font-size:12px}
+.btn{display:inline-block;margin-top:18px;background:#fff;color:#111;border-radius:30px;padding:12px 28px;font-weight:600}
+.hero .disc{position:absolute;right:-40px;top:-30px;width:330px;height:330px;border-radius:50%;background:repeating-radial-gradient(circle,rgba(0,0,0,.25) 0 2px,rgba(255,255,255,.06) 2px 5px)}
+h3{margin:26px 0 14px;font-size:20px}.row{display:flex;gap:18px}.card{width:176px}.card .c{height:176px;border-radius:20px}.card b{display:block;margin-top:10px;font-size:14px}.card span{font-size:12px;color:#9a97b5}
+.player{position:absolute;left:278px;right:24px;bottom:24px;height:76px;border-radius:38px;background:rgba(30,26,52,.85);border:1px solid rgba(255,255,255,.1);display:flex;align-items:center;padding:0 24px;gap:16px;backdrop-filter:blur(30px)}
+.bar{flex:1;height:5px;border-radius:3px;background:rgba(255,255,255,.15);position:relative}.bar:after{content:"";position:absolute;left:0;top:0;bottom:0;width:34%;border-radius:3px;background:linear-gradient(90deg,#ff3b6b,#703cff)}
+.play{width:48px;height:48px;border-radius:50%;background:linear-gradient(135deg,#ff3b6b,#703cff);display:grid;place-items:center;font-size:18px}
+</style><body>
+<div class=glow style="width:500px;height:500px;background:#703cff;left:-100px;top:-150px"></div><div class=glow style="width:420px;height:420px;background:#ff3b6b;right:-80px;bottom:-120px"></div>
+<div class=side><div class=logo><i></i>Spot-Rust</div><div class=nav><div class=on>⌂&nbsp; Home</div><div>▦&nbsp; Browse</div><div>♫&nbsp; Library</div><div>≡&nbsp; Queue</div></div>
+<div style="position:absolute;bottom:22px;left:22px;color:#b6b3cc;font-size:15px">⚙&nbsp; Settings</div></div>
+<div class=main><div class=search>🔍&nbsp; Search songs, albums, artists</div>
+<div class=hero><div class=disc></div><small>GOOD EVENING</small><h1>Late night listening</h1><div style="opacity:.9">Your mixes, refreshed daily</div><div class=btn>▶ &nbsp;Play mix</div></div>
+<h3>Recently played</h3><div class=row><script>for(let i=0;i<6;i++)document.write(`<div class=card><div class=c style="background:linear-gradient(135deg,${art[i][0]},${art[i][1]})"></div><b>${songs[i][0]}</b><span>${songs[i][1].split(',')[0]}</span></div>`)</script></div></div>
+<div class=player><script>document.write(cover(0,48,12))</script><div style="width:170px"><b>Gehra Hua</b><br><span style="font-size:12px;color:#9a97b5">Arijit Singh</span></div><span>⇄</span><span>⏮</span><div class=play>▶</div><span>⏭</span><span>↻</span><span style="font-size:12px;color:#9a97b5">1:18</span><div class=bar></div><span style="font-size:12px;color:#9a97b5">3:51</span><span>🔊</span></div></body>

@@ -3,18 +3,18 @@
 
 use eframe::egui::{self, epaint, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke};
 
-pub const BG: Color32 = Color32::from_rgb(14, 13, 20);
-pub const SIDEBAR: Color32 = Color32::from_rgb(14, 13, 20);
-pub const BAR: Color32 = Color32::from_rgb(22, 20, 31);
-pub const ELEV: Color32 = Color32::from_rgb(33, 30, 46);
-pub const HOVER: Color32 = Color32::from_rgb(48, 44, 66);
+pub const BG: Color32 = Color32::from_rgb(18, 18, 18);
+pub const SIDEBAR: Color32 = Color32::from_rgb(9, 9, 9);
+pub const BAR: Color32 = Color32::from_rgb(24, 24, 24);
+pub const ELEV: Color32 = Color32::from_rgb(38, 38, 38);
+pub const HOVER: Color32 = Color32::from_rgb(54, 54, 54);
 pub const BORDER: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 16);
 pub const BORDER_STRONG: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 32);
-/// Brand colour: the middle of the logo gradient (pink to violet).
-pub const ACCENT: Color32 = Color32::from_rgb(196, 78, 220);
-pub const ACCENT_HI: Color32 = Color32::from_rgb(222, 120, 240);
-pub const TEXT: Color32 = Color32::from_rgb(245, 245, 247);
-pub const MUTED: Color32 = Color32::from_rgb(152, 152, 162);
+/// Monochrome theme: the "accent" is simply white (like Spotify / Apple Music dark mode).
+pub const ACCENT: Color32 = Color32::from_rgb(240, 240, 240);
+pub const ACCENT_HI: Color32 = Color32::from_rgb(255, 255, 255);
+pub const TEXT: Color32 = Color32::from_rgb(242, 242, 242);
+pub const MUTED: Color32 = Color32::from_rgb(160, 160, 160);
 
 pub fn apply(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
@@ -23,7 +23,7 @@ pub fn apply(ctx: &egui::Context) {
     v.extreme_bg_color = ELEV;
     v.faint_bg_color = ELEV;
     v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = ACCENT;
+    v.selection.bg_fill = Color32::from_rgb(70, 70, 70);
     v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     v.hyperlink_color = ACCENT_HI;
     v.window_corner_radius = CornerRadius::same(12);

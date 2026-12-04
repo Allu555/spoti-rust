@@ -91,7 +91,7 @@ impl App {
                 // logo with soft glow & animated equaliser bars when playing
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                    let logo_col = ACCENT;
+                    let logo_col = Color32::from_rgb(44, 44, 44);
                     paint_shadow(ui.painter(), r, 9, 5.0, with_alpha(logo_col, 90));
                     ui.painter().rect_filled(r, CornerRadius::same(9), logo_col);
                     ui.painter().rect_filled(
@@ -162,7 +162,7 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
         let hover_t = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
         if active {
-            ui.painter().rect_filled(rect, CornerRadius::same(10), Color32::from_rgba_unmultiplied(196, 78, 220, 16));
+            ui.painter().rect_filled(rect, CornerRadius::same(10), Color32::from_rgba_unmultiplied(255, 255, 255, 14));
         } else if hover_t > 0.01 {
             ui.painter().rect_filled(rect, CornerRadius::same(9), with_alpha(ELEV, (hover_t * 210.0) as u8));
         }
@@ -588,7 +588,7 @@ impl App {
             Stroke::new(1.0_f32, if active { with_alpha(Color32::WHITE, 45) } else { BORDER }),
             egui::StrokeKind::Inside,
         );
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, if active { Color32::WHITE } else { TEXT });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, if active { BG } else { TEXT });
         resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 
@@ -656,7 +656,7 @@ impl App {
             Stroke::new(1.0_f32, if primary { with_alpha(Color32::WHITE, 45) } else { BORDER }),
             egui::StrokeKind::Inside,
         );
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, if primary { BG } else { Color32::WHITE });
         resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 
@@ -1023,7 +1023,7 @@ impl App {
 
     fn page_home(&self, ui: &mut Ui) {
         self.ensure_home();
-        let ambient = self.now_accent().unwrap_or(Color32::from_rgb(90, 35, 110));
+        let ambient = self.now_accent().unwrap_or(Color32::from_rgb(60, 60, 60));
         self.scroll(ui, "home", |ui| {
             let slot = ui.painter().add(egui::Shape::Noop);
             let top_y = ui.cursor().top();
@@ -1132,7 +1132,7 @@ impl App {
                                     }
 
                                     let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
-                                    let col = c.color.map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)).unwrap_or(ACCENT);
+                                    let col = c.color.map(|v| { let l = ((((v >> 16) & 255) * 30 + ((v >> 8) & 255) * 59 + (v & 255) * 11) / 100) as u8; Color32::from_rgb(l, l, l) }).unwrap_or(Color32::from_rgb(120, 120, 120));
 
                                     // Sync real category shelves & artwork in the background.
                                     let key = self.ensure_category_shelves(&c.browse_id, &c.params);
@@ -1310,7 +1310,7 @@ impl App {
             let c = rect.right_bottom() - vec2(32.0, 32.0 - (1.0 - ht) * 6.0);
             ui.painter().circle_filled(c, 21.0, with_alpha(ACCENT, (ht * 80.0) as u8));
             ui.painter().circle_filled(c, 18.0, with_alpha(ACCENT, (ht * 255.0) as u8));
-            icon_play(ui.painter(), c, 7.5, Color32::from_white_alpha((ht * 255.0) as u8));
+            icon_play(ui.painter(), c, 7.5, with_alpha(BG, (ht * 255.0) as u8));
         }
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.open_item(top);
@@ -1802,7 +1802,7 @@ impl App {
 
     fn now_playing_view(&self, ctx: &egui::Context) {
         let Some(now) = self.now.clone() else { return };
-        let base_col = self.now_accent().unwrap_or(Color32::from_rgb(95, 58, 34));
+        let base_col = self.now_accent().unwrap_or(Color32::from_rgb(60, 60, 60));
         let tl = mix(Color32::from_rgb(16, 14, 16), base_col, 0.44);
         let tr = mix(Color32::from_rgb(14, 14, 18), base_col, 0.28);
         let br = mix(Color32::from_rgb(18, 16, 16), base_col, 0.36);
