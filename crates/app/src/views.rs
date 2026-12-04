@@ -85,14 +85,13 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(SIDEBAR)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
                     .inner_margin(Margin::symmetric(14, 16)),
             )
             .show(ctx, |ui| {
                 // logo with soft glow & animated equaliser bars when playing
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                    let logo_col = Color32::from_rgb(184, 60, 181);
+                    let logo_col = ACCENT;
                     paint_shadow(ui.painter(), r, 9, 5.0, with_alpha(logo_col, 90));
                     ui.painter().rect_filled(r, CornerRadius::same(9), logo_col);
                     ui.painter().rect_filled(
@@ -163,10 +162,7 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
         let hover_t = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
         if active {
-            ui.painter().rect_filled(rect, CornerRadius::same(9), ELEV);
-            ui.painter().rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
-            let pill = Rect::from_center_size(Pos2::new(rect.left() + 2.5, rect.center().y), vec2(3.5, 18.0));
-            ui.painter().rect_filled(pill, CornerRadius::same(2), ACCENT);
+            ui.painter().rect_filled(rect, CornerRadius::same(10), Color32::from_rgba_unmultiplied(196, 78, 220, 38));
         } else if hover_t > 0.01 {
             ui.painter().rect_filled(rect, CornerRadius::same(9), with_alpha(ELEV, (hover_t * 210.0) as u8));
         }
@@ -184,7 +180,7 @@ impl App {
             }
         }
 
-        let text_col = if active { Color32::WHITE } else { mix(Color32::from_rgb(205, 205, 214), TEXT, hover_t) };
+        let text_col = if active { ACCENT_HI } else { mix(Color32::from_rgb(205, 205, 214), TEXT, hover_t) };
         let text = self.elide(ui, label, FontId::proportional(14.5), rect.width() - 48.0);
         ui.painter().text(rect.left_center() + vec2(38.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(14.5), text_col);
         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()

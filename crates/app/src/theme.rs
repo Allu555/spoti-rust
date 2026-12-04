@@ -3,15 +3,16 @@
 
 use eframe::egui::{self, epaint, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke};
 
-pub const BG: Color32 = Color32::from_rgb(14, 14, 17);
-pub const SIDEBAR: Color32 = Color32::from_rgb(20, 20, 24);
-pub const BAR: Color32 = Color32::from_rgb(24, 24, 29);
-pub const ELEV: Color32 = Color32::from_rgb(34, 34, 40);
-pub const HOVER: Color32 = Color32::from_rgb(48, 48, 56);
+pub const BG: Color32 = Color32::from_rgb(14, 13, 20);
+pub const SIDEBAR: Color32 = Color32::from_rgb(14, 13, 20);
+pub const BAR: Color32 = Color32::from_rgb(22, 20, 31);
+pub const ELEV: Color32 = Color32::from_rgb(33, 30, 46);
+pub const HOVER: Color32 = Color32::from_rgb(48, 44, 66);
 pub const BORDER: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 16);
 pub const BORDER_STRONG: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 32);
-pub const ACCENT: Color32 = Color32::from_rgb(250, 45, 72);
-pub const ACCENT_HI: Color32 = Color32::from_rgb(255, 86, 110);
+/// Brand colour: the middle of the logo gradient (pink to violet).
+pub const ACCENT: Color32 = Color32::from_rgb(196, 78, 220);
+pub const ACCENT_HI: Color32 = Color32::from_rgb(222, 120, 240);
 pub const TEXT: Color32 = Color32::from_rgb(245, 245, 247);
 pub const MUTED: Color32 = Color32::from_rgb(152, 152, 162);
 
