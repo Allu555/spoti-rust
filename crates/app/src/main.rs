@@ -779,7 +779,7 @@ impl App {
         Some(if !w.state.seen {
             "Starting via YouTube Music…".to_string()
         } else if w.state.ad {
-            "Ad playing — YouTube Music".to_string()
+            "Ad playing (muted), song starts after".to_string()
         } else {
             let a = self.now.as_ref().map(|n| n.artist_line()).unwrap_or_default();
             format!("{a} · via YouTube Music")

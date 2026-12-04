@@ -22,6 +22,15 @@ const INIT_JS: &str = r#"
   if (window.top !== window || location.hostname !== 'music.youtube.com' || window.__sr) return;
   window.__sr = 1;
   const post = (o) => { try { window.ipc.postMessage(JSON.stringify(o)); } catch (e) {} };
+  // Ads play silently: mute while an ad is showing, restore as soon as the song starts.
+  let mutedByUs = false;
+  setInterval(() => {
+    const v = document.querySelector('video');
+    if (!v) return;
+    const ad = !!document.querySelector('.ad-showing, .ytp-ad-player-overlay');
+    if (ad && !v.muted) { v.muted = true; mutedByUs = true; }
+    else if (!ad && mutedByUs) { v.muted = false; mutedByUs = false; }
+  }, 50);
   setInterval(() => {
     // Press the player's own "Skip" button when YouTube offers one on a skippable ad (as a user would).
     const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-container button');
