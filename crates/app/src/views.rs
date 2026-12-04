@@ -162,7 +162,7 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
         let hover_t = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
         if active {
-            ui.painter().rect_filled(rect, CornerRadius::same(10), Color32::from_rgba_unmultiplied(196, 78, 220, 38));
+            ui.painter().rect_filled(rect, CornerRadius::same(10), Color32::from_rgba_unmultiplied(196, 78, 220, 16));
         } else if hover_t > 0.01 {
             ui.painter().rect_filled(rect, CornerRadius::same(9), with_alpha(ELEV, (hover_t * 210.0) as u8));
         }
@@ -1028,7 +1028,7 @@ impl App {
             let slot = ui.painter().add(egui::Shape::Noop);
             let top_y = ui.cursor().top();
             ui.horizontal(|ui| {
-                self.page_title(ui, "Home");
+                self.page_title(ui, greeting());
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if self.chip(ui, "Refresh", false).clicked() {
                         self.push(Act::RefreshHome);
@@ -1166,8 +1166,8 @@ impl App {
                                         paint_art_cover(&cp, r, &tex, 12, duotone, ht * 0.06);
                                         // Color wash + bottom scrim for crisp title legibility
                                         hgradient(&cp, r, with_alpha(col, 115), with_alpha(col, 35));
-                                        let scrim = Rect::from_min_max(Pos2::new(r.left(), r.top() + r.height() * 0.32), r.max);
-                                        vgradient(&cp, scrim, Color32::TRANSPARENT, Color32::from_black_alpha(195));
+                                        let scrim = Rect::from_min_max(Pos2::new(r.left(), r.top() + r.height() * 0.22), r.max);
+                                        vgradient(&cp, scrim, Color32::TRANSPARENT, Color32::from_black_alpha(225));
                                     } else {
                                         cp.circle_filled(r.right_center() + vec2(-18.0, 12.0), 48.0, with_alpha(col, (28.0 + ht * 24.0) as u8));
                                     }
@@ -2168,3 +2168,21 @@ impl App {
 
 #[allow(dead_code)]
 fn _unused(_: Margin, _: Align) {}
+
+/// "Good morning / afternoon / evening" from the local clock.
+fn greeting() -> &'static str {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut t) };
+        return match t.wHour {
+            5..=11 => "Good morning",
+            12..=16 => "Good afternoon",
+            17..=21 => "Good evening",
+            _ => "Late night listening",
+        };
+    }
+    #[cfg(not(windows))]
+    "Welcome back"
+}
