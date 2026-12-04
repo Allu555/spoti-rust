@@ -86,9 +86,9 @@ impl Unplayable {
     pub fn explain(&self) -> String {
         let r = self.reason.to_lowercase();
         if r.contains("not a bot") {
-            "YouTube is asking this network/session to prove it's not a bot, so it won't serve audio right now. Signing in with your own account is the supported way past this (not implemented yet); waiting a while or changing network can also help.".into()
+            "YouTube is asking this network/session to prove it's not a bot, so it won't serve audio right now. Signing in (Settings → Account) can help; so can waiting a while or changing network.".into()
         } else if r.contains("age") {
-            "This track is age-restricted. It needs a signed-in account (not implemented yet).".into()
+            "This track is age-restricted. It needs a signed-in account (Settings → Account).".into()
         } else {
             format!("YouTube won't play this track ({}: {})", self.status, self.reason)
         }

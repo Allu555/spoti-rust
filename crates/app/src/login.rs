@@ -53,24 +53,27 @@ pub fn run() -> i32 {
                     let _ = std::fs::remove_dir_all(&dir);
                     std::process::exit(1);
                 }
-                // Done once Google has sent the user back to YouTube Music with a session.
-                let on_music = webview.url().map(|u| u.starts_with("https://music.youtube.com")).unwrap_or(false);
-                if !on_music {
-                    good_polls = 0;
-                    return;
-                }
+                // Done once the browser holds a YouTube session. Don't depend on which page it is on.
+                let url = webview.url().unwrap_or_default();
                 let cookies: Vec<(String, String)> = webview
                     .cookies_for_url("https://music.youtube.com/")
                     .map(|v| v.iter().map(|c| (c.name().to_string(), c.value().to_string())).collect())
                     .unwrap_or_default();
+                // Diagnostics: page (no query string) and cookie NAMES only, never values.
+                let page = url.split(['?', '#']).next().unwrap_or("");
+                let names: Vec<&str> = cookies.iter().map(|c| c.0.as_str()).collect();
+                log(&format!("page={page} cookies={}", names.join(",")));
                 if ytm::Auth::from_cookies(&cookies, 0).is_some() {
                     good_polls += 1;
                     if good_polls >= 2 {
-                        // two consecutive polls: the cookies have settled
                         let code = match secure::save(&cookies, 0) {
                             Ok(()) => 0,
-                            Err(_) => 2,
+                            Err(e) => {
+                                log(&format!("save failed: {e}"));
+                                2
+                            }
                         };
+                        log(&format!("done code={code}"));
                         let _ = std::fs::remove_dir_all(&dir); // no long-lived Google login left behind
                         std::process::exit(code);
                     }
@@ -81,4 +84,13 @@ pub fn run() -> i32 {
             _ => {}
         }
     });
+}
+
+fn log(line: &str) {
+    use std::io::Write;
+    let dir = secure::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("login.log")) {
+        let _ = writeln!(f, "{line}");
+    }
 }
