@@ -644,7 +644,7 @@ impl App {
         let fill_col = mix(TEXT, ACCENT, ht);
         p.rect_filled(fill, CornerRadius::same(3), fill_col);
         if ht > 0.02 {
-            p.circle_filled(Pos2::new(x, y), 9.0 * ht, with_alpha(ACCENT, (ht * 70.0) as u8));
+            p.circle_filled(Pos2::new(x, y), 9.0 * ht, with_alpha(Color32::WHITE, (ht * 40.0) as u8));
             p.circle_filled(Pos2::new(x, y), 6.0 * ht, Color32::WHITE);
         }
     }
@@ -656,7 +656,7 @@ impl App {
         let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
         let bg = if active { mix(ACCENT, ACCENT_HI, ht * 0.5) } else { mix(ELEV, HOVER, ht) };
         if active {
-            paint_shadow(ui.painter(), r, 14, 4.0, with_alpha(ACCENT, 65));
+            paint_shadow(ui.painter(), r, 14, 4.0, with_alpha(Color32::BLACK, 70));
         }
         ui.painter().rect_filled(r, CornerRadius::same(14), bg);
         ui.painter().rect_stroke(
@@ -665,7 +665,7 @@ impl App {
             Stroke::new(1.0_f32, if active { with_alpha(Color32::WHITE, 45) } else { BORDER }),
             egui::StrokeKind::Inside,
         );
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, if active { Color32::WHITE } else { TEXT });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, if active { Color32::BLACK } else { TEXT });
         resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 
@@ -724,7 +724,7 @@ impl App {
         let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
         let bg = if primary { mix(ACCENT, ACCENT_HI, ht) } else { mix(ELEV, HOVER, ht) };
         if primary {
-            paint_shadow(ui.painter(), r, 9, 6.0 + ht * 2.0, with_alpha(ACCENT, (75.0 + ht * 40.0) as u8));
+            paint_shadow(ui.painter(), r, 9, 6.0 + ht * 2.0, with_alpha(Color32::BLACK, (70.0 + ht * 30.0) as u8));
         }
         ui.painter().rect_filled(r, CornerRadius::same(9), bg);
         ui.painter().rect_stroke(
@@ -733,7 +733,7 @@ impl App {
             Stroke::new(1.0_f32, if primary { with_alpha(Color32::WHITE, 45) } else { BORDER }),
             egui::StrokeKind::Inside,
         );
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, if primary { Color32::BLACK } else { Color32::WHITE });
         resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 
@@ -825,9 +825,9 @@ impl App {
             let hit = Rect::from_center_size(c, vec2(38.0, 38.0));
             let over = ui.input(|i| i.pointer.hover_pos()).map(|p| hit.contains(p)).unwrap_or(false);
             let btn_col = if over { ACCENT_HI } else { ACCENT };
-            ui.painter().circle_filled(c, 20.0, with_alpha(ACCENT, (ht * 80.0) as u8));
+            ui.painter().circle_filled(c, 20.0, with_alpha(Color32::BLACK, (ht * 90.0) as u8));
             ui.painter().circle_filled(c, 17.5, with_alpha(btn_col, (ht * 255.0) as u8));
-            icon_play(ui.painter(), c, 7.0, Color32::from_white_alpha((ht * 255.0) as u8));
+            icon_play(ui.painter(), c, 7.0, Color32::from_black_alpha((ht * 255.0) as u8));
             if over && resp.clicked() {
                 play_hit = true;
             }
@@ -1014,10 +1014,9 @@ impl App {
             let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
             let p = ui.painter();
             if is_cur {
-                let bg = mix(mix(BG, ACCENT, 0.13), ELEV, ht * 0.5);
+                let bg = mix(ELEV, HOVER, ht * 0.5);
                 p.rect_filled(rect, CornerRadius::same(9), bg);
-                p.rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0_f32, with_alpha(ACCENT, 70)), egui::StrokeKind::Inside);
-                let pill = Rect::from_center_size(Pos2::new(rect.left() + 2.5, rect.center().y), vec2(3.0, 20.0));
+                                let pill = Rect::from_center_size(Pos2::new(rect.left() + 2.5, rect.center().y), vec2(3.0, 20.0));
                 p.rect_filled(pill, CornerRadius::same(2), ACCENT);
             } else if ht > 0.01 {
                 p.rect_filled(rect, CornerRadius::same(9), with_alpha(ELEV, (ht * 230.0) as u8));
@@ -1406,9 +1405,9 @@ impl App {
         ui.painter().text(Pos2::new(x, rect.top() + 72.0), Align2::LEFT_CENTER, s, FontId::proportional(13.5), MUTED);
         if top.kind != Kind::Artist && ht > 0.02 {
             let c = rect.right_bottom() - vec2(32.0, 32.0 - (1.0 - ht) * 6.0);
-            ui.painter().circle_filled(c, 21.0, with_alpha(ACCENT, (ht * 80.0) as u8));
+            ui.painter().circle_filled(c, 21.0, with_alpha(Color32::BLACK, (ht * 90.0) as u8));
             ui.painter().circle_filled(c, 18.0, with_alpha(ACCENT, (ht * 255.0) as u8));
-            icon_play(ui.painter(), c, 7.5, Color32::from_white_alpha((ht * 255.0) as u8));
+            icon_play(ui.painter(), c, 7.5, Color32::from_black_alpha((ht * 255.0) as u8));
         }
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.open_item(top);
@@ -1991,8 +1990,8 @@ impl App {
                 let shown = if text.is_empty() { "♪" } else { text.as_str() };
                 let resp = if is_cur {
                     egui::Frame::new()
-                        .fill(with_alpha(ACCENT, 26))
-                        .stroke(Stroke::new(1.0_f32, with_alpha(ACCENT, 70)))
+                        .fill(with_alpha(Color32::WHITE, 18))
+                        .stroke(Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 40)))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::symmetric(10, 6))
                         .show(ui, |ui| {

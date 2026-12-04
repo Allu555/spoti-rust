@@ -13,8 +13,8 @@ pub const SIDE_ICON: Color32 = Color32::from_rgb(90, 200, 245);
 pub const BORDER: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
 pub const BORDER_STRONG: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
 /// Apple Music's red, used the way Apple does: icons, the current track, the primary action.
-pub const ACCENT: Color32 = Color32::from_rgb(250, 45, 72);
-pub const ACCENT_HI: Color32 = Color32::from_rgb(255, 69, 92);
+pub const ACCENT: Color32 = Color32::from_rgb(236, 236, 240);
+pub const ACCENT_HI: Color32 = Color32::from_rgb(255, 255, 255);
 pub const TEXT: Color32 = Color32::from_rgb(242, 242, 242);
 pub const MUTED: Color32 = Color32::from_rgb(152, 152, 157);
 
