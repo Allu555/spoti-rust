@@ -3,18 +3,20 @@
 
 use eframe::egui::{self, epaint, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke};
 
-pub const BG: Color32 = Color32::from_rgb(18, 18, 18);
-pub const SIDEBAR: Color32 = Color32::from_rgb(9, 9, 9);
-pub const BAR: Color32 = Color32::from_rgb(24, 24, 24);
-pub const ELEV: Color32 = Color32::from_rgb(38, 38, 38);
-pub const HOVER: Color32 = Color32::from_rgb(54, 54, 54);
-pub const BORDER: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 16);
-pub const BORDER_STRONG: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 32);
-/// Monochrome theme: the "accent" is simply white (like Spotify / Apple Music dark mode).
-pub const ACCENT: Color32 = Color32::from_rgb(240, 240, 240);
-pub const ACCENT_HI: Color32 = Color32::from_rgb(255, 255, 255);
+pub const BG: Color32 = Color32::from_rgb(31, 31, 31);
+pub const SIDEBAR: Color32 = Color32::from_rgb(35, 35, 36);
+pub const BAR: Color32 = Color32::from_rgb(52, 52, 54);
+pub const ELEV: Color32 = Color32::from_rgb(45, 45, 46);
+pub const HOVER: Color32 = Color32::from_rgb(64, 64, 66);
+/// Sidebar icon colour, as on music.apple.com.
+pub const SIDE_ICON: Color32 = Color32::from_rgb(90, 200, 245);
+pub const BORDER: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
+pub const BORDER_STRONG: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
+/// Apple Music's red, used the way Apple does: icons, the current track, the primary action.
+pub const ACCENT: Color32 = Color32::from_rgb(250, 45, 72);
+pub const ACCENT_HI: Color32 = Color32::from_rgb(255, 69, 92);
 pub const TEXT: Color32 = Color32::from_rgb(242, 242, 242);
-pub const MUTED: Color32 = Color32::from_rgb(160, 160, 160);
+pub const MUTED: Color32 = Color32::from_rgb(152, 152, 157);
 
 pub fn apply(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
@@ -23,7 +25,7 @@ pub fn apply(ctx: &egui::Context) {
     v.extreme_bg_color = ELEV;
     v.faint_bg_color = ELEV;
     v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = Color32::from_rgb(70, 70, 70);
+    v.selection.bg_fill = Color32::from_rgb(120, 30, 45);
     v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     v.hyperlink_color = ACCENT_HI;
     v.window_corner_radius = CornerRadius::same(12);
@@ -390,6 +392,23 @@ pub fn install_fonts(ctx: &egui::Context) {
         ("sys-malgun", "malgun.ttf"),     // Korean
         ("sys-symbols", "seguisym.ttf"),
     ];
+    // Segoe UI is the closest thing on Windows to Apple's SF Pro; make it the primary UI font.
+    if let Ok(bytes) = std::fs::read(dir.join("segoeui.ttf")) {
+        fonts.font_data.insert("sys-segoe".to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+        if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            list.insert(0, "sys-segoe".to_string());
+        }
+    }
+    // Bold weight for titles (egui's `strong()` only recolours): its own font family.
+    if let Ok(bytes) = std::fs::read(dir.join("segoeuib.ttf")) {
+        fonts.font_data.insert("sys-segoe-bold".to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+        let mut list = vec!["sys-segoe-bold".to_string()];
+        list.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
+        fonts.families.insert(egui::FontFamily::Name("bold".into()), list);
+    } else {
+        let list = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+        fonts.families.insert(egui::FontFamily::Name("bold".into()), list);
+    }
     for (name, file) in fallbacks {
         if let Ok(bytes) = std::fs::read(dir.join(file)) {
             fonts.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
@@ -401,4 +420,9 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+}
+
+/// Bold UI font (Segoe UI Bold) for titles.
+pub fn bold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("bold".into()))
 }
