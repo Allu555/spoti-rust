@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 const LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&prompt=select_account&continue=https%3A%2F%2Fmusic.youtube.com%2F";
 
+const HANDOFF_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
+
 /// Exit code 0 = session saved, 1 = window closed without signing in, 2 = failed.
 pub fn run() -> i32 {
     use tao::dpi::LogicalSize;
@@ -40,6 +42,8 @@ pub fn run() -> i32 {
     };
 
     let mut good_polls = 0u32;
+    let mut bare_polls = 0u32; // polls spent on YouTube Music without a session
+    let mut handoffs = 0u32;
     let started = Instant::now();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(1000));
@@ -79,6 +83,19 @@ pub fn run() -> i32 {
                     }
                 } else {
                     good_polls = 0;
+                    // Signed in to Google but YouTube Music loaded signed-out (its own cookies were never
+                    // issued). Ask YouTube's sign-in handoff to pick up the Google session. Tried twice at most.
+                    if page.starts_with("https://music.youtube.com") {
+                        bare_polls += 1;
+                        if bare_polls >= 4 && handoffs < 2 {
+                            bare_polls = 0;
+                            handoffs += 1;
+                            log("handoff to YouTube sign-in");
+                            let _ = webview.load_url(HANDOFF_URL);
+                        }
+                    } else {
+                        bare_polls = 0;
+                    }
                 }
             }
             _ => {}
