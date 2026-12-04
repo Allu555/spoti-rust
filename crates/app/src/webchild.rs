@@ -23,6 +23,9 @@ const INIT_JS: &str = r#"
   window.__sr = 1;
   const post = (o) => { try { window.ipc.postMessage(JSON.stringify(o)); } catch (e) {} };
   setInterval(() => {
+    // Press the player's own "Skip" button when YouTube offers one on a skippable ad (as a user would).
+    const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-container button');
+    if (skip) { try { skip.click(); } catch (e) {} }
     const v = document.querySelector('video');
     const id = new URL(location.href).searchParams.get('v');
     post({
