@@ -744,7 +744,8 @@ impl App {
             );
         }
 
-        let art_rect = Rect::from_min_size(rect.min, vec2(w, w));
+        // hover: the cover lifts and grows a little
+        let art_rect = Rect::from_min_size(rect.min, vec2(w, w)).translate(vec2(0.0, -3.0 * ht)).expand(2.5 * ht);
         let art_radius = if round { (w / 2.0).min(120.0) as u8 } else { 10 };
         paint_shadow(ui.painter(), art_rect, art_radius, 4.0 + ht * 4.0, Color32::from_black_alpha((80.0 + ht * 55.0) as u8));
         let avg = self.paint_art_at(ui, art_rect, item.thumb.as_deref(), art_radius);
@@ -1058,7 +1059,7 @@ impl App {
                 Pos2::new(ui.max_rect().left() - 24.0, top_y - 60.0),
                 Pos2::new(ui.max_rect().right() + 24.0, top_y + 150.0),
             );
-            ui.painter().set(slot, vgradient_shape(hdr_rect, mix(ambient, BG, 0.72), BG));
+            let _ = (slot, hdr_rect, ambient); // flat like Apple Music: a tinted header made the top bar look like a different colour
             if !self.lib.recent.is_empty() {
                 let recent = Shelf { title: "Recently played".into(), subtitle: String::new(), items: self.lib.recent.iter().take(12).cloned().collect() };
                 self.shelf_cards_for_songs(ui, &recent, "recent");
