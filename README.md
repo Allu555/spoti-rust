@@ -10,6 +10,10 @@ no JavaScript runtime. It's a ground-up Rust re-implementation of the behaviour 
 works, and how this maps onto it: **[docs/ANALYSIS.md](docs/ANALYSIS.md)**.
 
 ## Look
+![Demo: Home, Browse, Library, Liked Songs, Now Playing](docs/demo/demo.gif)
+
+*A quick tour (also as [MP4](docs/demo/demo.mp4)): Home → Browse → Library → Liked Songs → Now Playing.*
+
 A dark, neutral, Apple Music-style interface: no bright theme colours, soft hover lifts on cards, a floating player bar and a wavy seek bar that moves while music plays.
 
 | | |
