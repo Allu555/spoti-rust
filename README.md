@@ -1,0 +1,59 @@
+# BitChord for Windows (Rust)
+
+A native Windows YouTube Music client written in Rust: one `.exe`, no browser, no Electron,
+no JavaScript runtime. It's a ground-up Rust re-implementation of the behaviour of
+[BitChord](https://github.com/kushagrasinghx/BitChord) (Android/web). How the original
+works, and how this maps onto it: **[docs/ANALYSIS.md](docs/ANALYSIS.md)**.
+
+## Features
+- Search (all / songs / albums / artists / playlists) with live suggestions
+- Home, Explore, Charts, New releases, Moods & genres
+- Album, artist and playlist pages (cover-tinted headers)
+- Playback of YouTube Music audio (AAC, decoded natively → WASAPI), gapless-ish with
+  next-track prefetch, seek, volume, shuffle, repeat, queue with automatic radio
+- Time-synced lyrics (LRCLIB) in a side panel; click a line to seek
+- Likes, saved albums/playlists/artists, history (stored in `%APPDATA%\BitChord\library.json`)
+- Windows media keys + system media overlay (SMTC)
+- Non-Latin titles use Windows' own fallback fonts. CJK should render properly; Indic and Arabic show glyphs but egui does no text shaping, so conjuncts/joining may look wrong
+
+## Run
+```
+bitchord.exe                         # normal start
+bitchord.exe --search "daft punk"    # open a search
+bitchord.exe --play "get lucky"      # search and play the first song
+bitchord.exe --play-id dQw4w9WgXcQ   # play a video id
+bitchord.exe --open MPREb_7ltM34kr0mH --lyrics     # open an album / artist (UC…) / playlist, lyrics panel on
+bitchord.exe --page library          # home | browse | library | queue | settings
+```
+Keys: `Space` play/pause · `←/→` seek 5 s · `Ctrl+←/→` previous/next · `↑/↓` volume · `Ctrl+K` or `/` search.
+
+## Build
+Requires Rust (stable). With the GNU toolchain you also need MinGW's assembler on `PATH`
+(MSYS2 `mingw64` works); `build.ps1` does that for you:
+```
+./build.ps1
+```
+Build output goes to a folder outside OneDrive, set in a local, git-ignored `.cargo/config.toml` (copy `.cargo/config.toml.example`; OneDrive
+locks files in build folders; change or delete that line for a normal `target/`).
+Tests: `cargo test -p ytm` (parsers against real captured responses),
+network integration: `cargo test -p ytm -- --ignored`.
+`bccli` is a headless harness: `bccli search <q>`, `bccli play <q|id:VIDEOID> [secs]`, `bccli lyrics <title> <artist>`.
+
+## Layout
+| crate | role |
+|---|---|
+| `crates/ytm` | InnerTube client, strict parsers (fixtures in `crates/ytm/fixtures`), stream resolution + ranged download, LRCLIB |
+| `crates/audio` | symphonia decode → ring buffer → cpal/WASAPI; resampler, seek, device-loss recovery |
+| `crates/app` | egui UI, queue/prefetch/radio logic, persistence, Windows media session |
+
+## Limitations (honest list)
+- **No sign-in yet.** YouTube sometimes answers anonymous requests with *"Sign in to confirm you're
+  not a bot"* (it is per network/session). The app reports this and stops; it deliberately does not
+  try to evade it. A signed-in account (as the original uses) is the supported way past it, plus
+  age-restricted tracks. Not implemented.
+- AAC only (no Opus/WebM). No crossfade/Automix, equalizer, downloads/offline, Listen Together,
+  Discord presence, Spotify import, scrobbling, bit-perfect output, installer.
+- Playlists show the first ~100 tracks (no continuation paging yet).
+- Unofficial API: not affiliated with YouTube/Google; using it may conflict with their Terms of Service.
+
+License: GPL-3.0-or-later (same as the project it re-implements).

@@ -1,0 +1,82 @@
+//! Everything the user keeps: likes, saved albums/playlists, history, settings.
+//! Stored as JSON in %APPDATA%\BitChord\library.json.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use ytm::Item;
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Library {
+    pub liked: Vec<Item>,
+    pub saved: Vec<Item>,
+    pub recent: Vec<Item>,
+    pub volume: f32,
+    pub shuffle: bool,
+    /// 0 = off, 1 = all, 2 = one
+    pub repeat: u8,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self { liked: vec![], saved: vec![], recent: vec![], volume: 0.8, shuffle: false, repeat: 0 }
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join("BitChord")
+}
+
+fn path() -> PathBuf {
+    data_dir().join("library.json")
+}
+
+impl Library {
+    pub fn load() -> Self {
+        std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let _ = std::fs::create_dir_all(data_dir());
+        if let Ok(s) = serde_json::to_string(self) {
+            // write-then-rename so a crash can't leave half a file
+            let tmp = path().with_extension("tmp");
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(&tmp, path());
+            }
+        }
+    }
+
+    pub fn is_liked(&self, id: &str) -> bool {
+        self.liked.iter().any(|i| i.id == id)
+    }
+    pub fn is_saved(&self, id: &str) -> bool {
+        self.saved.iter().any(|i| i.id == id)
+    }
+
+    pub fn toggle_like(&mut self, item: &Item) {
+        if let Some(p) = self.liked.iter().position(|i| i.id == item.id) {
+            self.liked.remove(p);
+        } else {
+            self.liked.insert(0, item.clone());
+        }
+        self.save();
+    }
+
+    pub fn toggle_saved(&mut self, item: &Item) {
+        if let Some(p) = self.saved.iter().position(|i| i.id == item.id) {
+            self.saved.remove(p);
+        } else {
+            self.saved.insert(0, item.clone());
+        }
+        self.save();
+    }
+
+    pub fn push_recent(&mut self, item: &Item) {
+        self.recent.retain(|i| i.id != item.id);
+        self.recent.insert(0, item.clone());
+        self.recent.truncate(100);
+        self.save();
+    }
+}

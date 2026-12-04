@@ -1,0 +1,9 @@
+[package]
+name = "audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1"
+cpal = "0.15"
+symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac", "mkv", "ogg", "vorbis", "mp3", "flac", "wav", "pcm"] }

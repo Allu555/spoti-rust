@@ -1,0 +1,101 @@
+//! Thumbnail cache: downloads and decodes on worker threads, uploads textures from them.
+
+use eframe::egui::{self, Color32, TextureHandle, TextureOptions};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+enum Slot {
+    Loading,
+    Ready(TextureHandle, Color32),
+    Failed,
+}
+
+type Done = (String, Option<(TextureHandle, Color32)>);
+
+pub struct ImageCache {
+    slots: RefCell<HashMap<String, Slot>>,
+    req: Sender<String>,
+    done: Receiver<Done>,
+}
+
+impl ImageCache {
+    pub fn new(http: reqwest::blocking::Client, ctx: egui::Context) -> Self {
+        let (req, req_rx) = channel::<String>();
+        let (done_tx, done) = channel::<Done>();
+        let req_rx = Arc::new(Mutex::new(req_rx));
+        for i in 0..4 {
+            let (http, ctx, rx, tx) = (http.clone(), ctx.clone(), req_rx.clone(), done_tx.clone());
+            std::thread::Builder::new()
+                .name(format!("img-{i}"))
+                .spawn(move || loop {
+                    let url = match rx.lock().unwrap().recv() {
+                        Ok(u) => u,
+                        Err(_) => return,
+                    };
+                    let result = fetch(&http, &ctx, &url);
+                    let _ = tx.send((url, result));
+                    ctx.request_repaint();
+                })
+                .ok();
+        }
+        Self { slots: RefCell::new(HashMap::new()), req, done }
+    }
+
+    /// Pull finished downloads into the slot table. Call once per frame.
+    pub fn pump(&self) {
+        let mut slots = self.slots.borrow_mut();
+        while let Ok((url, res)) = self.done.try_recv() {
+            slots.insert(url, match res {
+                Some((t, c)) => Slot::Ready(t, c),
+                None => Slot::Failed,
+            });
+        }
+    }
+
+    /// The texture and its average colour if loaded; starts the download otherwise.
+    pub fn get(&self, url: &str) -> Option<(TextureHandle, Color32)> {
+        let mut slots = self.slots.borrow_mut();
+        match slots.get(url) {
+            Some(Slot::Ready(t, c)) => Some((t.clone(), *c)),
+            Some(_) => None,
+            None => {
+                slots.insert(url.to_string(), Slot::Loading);
+                let _ = self.req.send(url.to_string());
+                None
+            }
+        }
+    }
+}
+
+fn fetch(http: &reqwest::blocking::Client, ctx: &egui::Context, url: &str) -> Option<(TextureHandle, Color32)> {
+    let bytes = http
+        .get(url)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .bytes()
+        .ok()?;
+    let mut img = image::load_from_memory(&bytes).ok()?;
+    if img.width() > 640 || img.height() > 640 {
+        img = img.resize(640, 640, image::imageops::FilterType::Triangle);
+    }
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+
+    // Average colour of the centre square, for page tinting.
+    let small = image::imageops::resize(&rgba, 8, 8, image::imageops::FilterType::Triangle);
+    let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+    for px in small.pixels() {
+        r += px[0] as u32;
+        g += px[1] as u32;
+        b += px[2] as u32;
+    }
+    let avg = Color32::from_rgb((r / 64) as u8, (g / 64) as u8, (b / 64) as u8);
+
+    let ci = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
+    Some((ctx.load_texture(url, ci, TextureOptions::LINEAR), avg))
+}

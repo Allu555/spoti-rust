@@ -1,0 +1,879 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod images;
+mod library;
+mod media;
+mod theme;
+mod views;
+
+use audio::State as PlayState;
+use eframe::egui;
+use library::Library;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::time::Instant;
+use ytm::{Category, Item, Kind, Lyrics, Page, SearchFilter, Shelf};
+
+#[derive(Clone)]
+pub enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Route {
+    Home,
+    Browse,
+    Category { id: String, params: Option<String>, title: String },
+    Search(String, SearchFilter),
+    /// An album, artist or playlist by browse id.
+    Collection(String),
+    Library,
+    Queue,
+    Settings,
+}
+
+/// Things the UI asks for; collected while drawing, applied afterwards.
+pub enum Act {
+    PlayList(Vec<Item>, usize),
+    PlaySong(Item),
+    PlayCollection { id: String, shuffle: bool },
+    Open(Route, Option<Item>),
+    Back,
+    Forward,
+    Toggle,
+    Next,
+    Prev,
+    Seek(f64),
+    Volume(f32),
+    ToggleLike(Item),
+    ToggleSaved(Item),
+    PlayNext(Item),
+    AddQueue(Item),
+    JumpQueue(usize),
+    RemoveFromQueue(usize),
+    ClearQueue,
+    ToggleShuffle,
+    CycleRepeat,
+    ToggleLyrics,
+    RefreshHome,
+    ClearHistory,
+}
+
+pub enum Msg {
+    HomePart(usize, Result<Vec<Shelf>, String>),
+    Categories(Result<Vec<Category>, String>),
+    CatShelves(String, Result<Vec<Shelf>, String>),
+    Search(String, SearchFilter, Result<Vec<Shelf>, String>),
+    Page(String, Result<Page, String>),
+    Suggest(String, Vec<String>),
+    Radio { gen: u64, result: Result<Vec<Item>, String>, advance: bool },
+    Audio(u64, Result<Arc<Vec<u8>>, String>),
+    Prefetch(String, Result<Arc<Vec<u8>>, String>),
+    Lyrics(String, Result<Option<Lyrics>, String>),
+    /// A `--play <query>` startup request resolved to a song.
+    StartPlay(Result<Item, String>),
+}
+
+pub const HOME_PARTS: usize = 4;
+
+pub struct App {
+    pub yt: Arc<ytm::Client>,
+    pub tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    pub ctx: egui::Context,
+    pub player: audio::Player,
+    pub imgs: images::ImageCache,
+    pub lib: Library,
+
+    // navigation
+    pub route: Route,
+    back: Vec<Route>,
+    fwd: Vec<Route>,
+
+    // playback
+    pub queue: Vec<Item>,
+    pub cur: Option<usize>,
+    history: Vec<usize>,
+    pub now: Option<Item>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub load_gen: u64,
+    radio_gen: u64,
+    radio_pending: bool,
+    pub lyrics: Option<(String, Load<Option<Lyrics>>)>,
+    prefetch: HashMap<String, Arc<Vec<u8>>>,
+    prefetching: HashSet<String>,
+    pending_play: Option<(String, bool)>,
+    rng: u64,
+
+    // data caches (filled lazily from inside draw, hence RefCell)
+    pub home: RefCell<[Option<Load<Arc<Vec<Shelf>>>>; HOME_PARTS]>,
+    pub cats: RefCell<Option<Load<Arc<Vec<Category>>>>>,
+    pub cat_shelves: RefCell<HashMap<String, Load<Arc<Vec<Shelf>>>>>,
+    pub search: RefCell<HashMap<(String, SearchFilter), Load<Arc<Vec<Shelf>>>>>,
+    pub pages: RefCell<HashMap<String, Load<Arc<Page>>>>,
+    pub hints: RefCell<HashMap<String, Item>>,
+
+    // ui state
+    pub search_text: RefCell<String>,
+    pub suggestions: RefCell<Vec<String>>,
+    suggest_for: RefCell<String>,
+    pub search_edited: Cell<Option<Instant>>,
+    pub filter: Cell<SearchFilter>,
+    pub show_lyrics: Cell<bool>,
+    pub seek_drag: Cell<Option<f64>>,
+    pub acts: RefCell<Vec<Act>>,
+    pub expanded: RefCell<HashSet<String>>,
+    pub suggest_hover: Cell<bool>,
+    pub shelf_scroll: RefCell<HashMap<String, f32>>,
+    pub last_lyric: Cell<(i64, u64)>,
+    pub focus_search: Cell<bool>,
+    last_title: String,
+    media: Option<media::Media>,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>) -> anyhow::Result<Self> {
+        theme::apply(&cc.egui_ctx);
+        theme::install_fonts(&cc.egui_ctx);
+        let yt = Arc::new(ytm::Client::new()?);
+        let player = audio::Player::new()?;
+        let lib = Library::load();
+        player.set_volume(lib.volume);
+        let (tx, rx) = channel();
+        let imgs = images::ImageCache::new(yt.http().clone(), cc.egui_ctx.clone());
+        let mut app = Self {
+            yt,
+            tx,
+            rx,
+            ctx: cc.egui_ctx.clone(),
+            player,
+            imgs,
+            lib,
+            route: Route::Home,
+            back: vec![],
+            fwd: vec![],
+            queue: vec![],
+            cur: None,
+            history: vec![],
+            now: None,
+            loading: false,
+            error: None,
+            load_gen: 0,
+            radio_gen: 0,
+            radio_pending: false,
+            lyrics: None,
+            prefetch: HashMap::new(),
+            prefetching: HashSet::new(),
+            pending_play: None,
+            rng: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1,
+            home: RefCell::new(Default::default()),
+            cats: RefCell::new(None),
+            cat_shelves: RefCell::new(HashMap::new()),
+            search: RefCell::new(HashMap::new()),
+            pages: RefCell::new(HashMap::new()),
+            hints: RefCell::new(HashMap::new()),
+            search_text: RefCell::new(String::new()),
+            suggestions: RefCell::new(vec![]),
+            suggest_for: RefCell::new(String::new()),
+            search_edited: Cell::new(None),
+            filter: Cell::new(SearchFilter::All),
+            show_lyrics: Cell::new(false),
+            seek_drag: Cell::new(None),
+            acts: RefCell::new(vec![]),
+            expanded: RefCell::new(HashSet::new()),
+            suggest_hover: Cell::new(false),
+            shelf_scroll: RefCell::new(HashMap::new()),
+            last_lyric: Cell::new((-2, 0)),
+            focus_search: Cell::new(false),
+            last_title: String::new(),
+            media: media::Media::new(cc),
+        };
+        app.startup_args();
+        Ok(app)
+    }
+
+    /// `--search <q>`, `--play <q>`, `--open <browseId>`, `--lyrics`: handy for shortcuts and tests.
+    fn startup_args(&mut self) {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut i = 0;
+        while i < args.len() {
+            let val = args.get(i + 1).cloned();
+            match (args[i].as_str(), val) {
+                ("--search", Some(q)) => {
+                    *self.search_text.borrow_mut() = q.clone();
+                    self.route = Route::Search(q, SearchFilter::All);
+                    i += 1;
+                }
+                ("--open", Some(id)) => {
+                    self.route = Route::Collection(id);
+                    i += 1;
+                }
+                ("--play", Some(q)) => {
+                    self.spawn(move |yt, tx| {
+                        let r = yt
+                            .search(&q, SearchFilter::Songs)
+                            .map_err(|e| format!("{e:#}"))
+                            .and_then(|s| s.into_iter().flat_map(|s| s.items).find(|i| i.is_song()).ok_or_else(|| "no results".to_string()));
+                        let _ = tx.send(Msg::StartPlay(r));
+                    });
+                    i += 1;
+                }
+                ("--play-id", Some(id)) => {
+                    self.spawn(move |yt, tx| {
+                        // the first entry of `next` is the track itself, with full metadata
+                        let r = yt
+                            .next(Some(&id), None)
+                            .map_err(|e| format!("{e:#}"))
+                            .and_then(|q| q.into_iter().next().ok_or_else(|| "empty queue".to_string()));
+                        let _ = tx.send(Msg::StartPlay(r));
+                    });
+                    i += 1;
+                }
+                ("--page", Some(p)) => {
+                    self.route = match p.as_str() {
+                        "browse" => Route::Browse,
+                        "library" => Route::Library,
+                        "queue" => Route::Queue,
+                        "settings" => Route::Settings,
+                        _ => Route::Home,
+                    };
+                    i += 1;
+                }
+                ("--lyrics", _) => self.show_lyrics.set(true),
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    // ───────────────────────────── background work ─────────────────────────────
+
+    /// Run `f` on a worker thread with a client and a way to report back.
+    pub fn spawn<F>(&self, f: F)
+    where
+        F: FnOnce(&ytm::Client, &Sender<Msg>) + Send + 'static,
+    {
+        let (yt, tx, ctx) = (self.yt.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            f(&yt, &tx);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn ensure_home(&self) {
+        let mut home = self.home.borrow_mut();
+        for part in 0..HOME_PARTS {
+            if home[part].is_some() {
+                continue;
+            }
+            home[part] = Some(Load::Loading);
+            self.spawn(move |yt, tx| {
+                let r = match part {
+                    0 => yt.home().map(|h| h.shelves),
+                    1 => yt.shelves("FEmusic_explore", None),
+                    2 => yt.shelves("FEmusic_charts", None),
+                    _ => yt.shelves("FEmusic_new_releases_albums", None),
+                };
+                let _ = tx.send(Msg::HomePart(part, r.map_err(|e| format!("{e:#}"))));
+            });
+        }
+    }
+
+    pub fn ensure_categories(&self) {
+        if self.cats.borrow().is_some() {
+            return;
+        }
+        *self.cats.borrow_mut() = Some(Load::Loading);
+        self.spawn(|yt, tx| {
+            let _ = tx.send(Msg::Categories(yt.categories().map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    pub fn ensure_category_shelves(&self, id: &str, params: &Option<String>) -> String {
+        let key = format!("{id}|{}", params.clone().unwrap_or_default());
+        if !self.cat_shelves.borrow().contains_key(&key) {
+            self.cat_shelves.borrow_mut().insert(key.clone(), Load::Loading);
+            let (id, params, k) = (id.to_string(), params.clone(), key.clone());
+            self.spawn(move |yt, tx| {
+                let _ = tx.send(Msg::CatShelves(k, yt.shelves(&id, params.as_deref()).map_err(|e| format!("{e:#}"))));
+            });
+        }
+        key
+    }
+
+    pub fn ensure_search(&self, q: &str, filter: SearchFilter) {
+        let key = (q.to_string(), filter);
+        if self.search.borrow().contains_key(&key) {
+            return;
+        }
+        self.search.borrow_mut().insert(key, Load::Loading);
+        let q = q.to_string();
+        self.spawn(move |yt, tx| {
+            let _ = tx.send(Msg::Search(q.clone(), filter, yt.search(&q, filter).map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    pub fn ensure_page(&self, id: &str) {
+        if self.pages.borrow().contains_key(id) {
+            return;
+        }
+        self.pages.borrow_mut().insert(id.to_string(), Load::Loading);
+        let id = id.to_string();
+        self.spawn(move |yt, tx| {
+            let _ = tx.send(Msg::Page(id.clone(), yt.browse(&id).map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    fn request_suggestions(&self) {
+        let text = self.search_text.borrow().trim().to_string();
+        if text.len() < 2 {
+            self.suggestions.borrow_mut().clear();
+            return;
+        }
+        if *self.suggest_for.borrow() == text {
+            return;
+        }
+        *self.suggest_for.borrow_mut() = text.clone();
+        self.spawn(move |yt, tx| {
+            let list = yt.suggestions(&text).unwrap_or_default();
+            let _ = tx.send(Msg::Suggest(text, list));
+        });
+    }
+
+    // ───────────────────────────── message handling ─────────────────────────────
+
+    fn drain_messages(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::HomePart(i, r) => {
+                    self.home.borrow_mut()[i] = Some(match r {
+                        Ok(v) => Load::Ready(Arc::new(v)),
+                        Err(e) => Load::Failed(e),
+                    })
+                }
+                Msg::Categories(r) => {
+                    *self.cats.borrow_mut() = Some(match r {
+                        Ok(v) => Load::Ready(Arc::new(v)),
+                        Err(e) => Load::Failed(e),
+                    })
+                }
+                Msg::CatShelves(k, r) => {
+                    self.cat_shelves.borrow_mut().insert(k, match r {
+                        Ok(v) => Load::Ready(Arc::new(v)),
+                        Err(e) => Load::Failed(e),
+                    });
+                }
+                Msg::Search(q, f, r) => {
+                    self.search.borrow_mut().insert((q, f), match r {
+                        Ok(v) => Load::Ready(Arc::new(v)),
+                        Err(e) => Load::Failed(e),
+                    });
+                }
+                Msg::Page(id, r) => {
+                    let ok = r.is_ok();
+                    self.pages.borrow_mut().insert(id.clone(), match r {
+                        Ok(p) => Load::Ready(Arc::new(p)),
+                        Err(e) => Load::Failed(e),
+                    });
+                    if ok {
+                        if let Some((pid, shuffle)) = self.pending_play.clone() {
+                            if pid == id {
+                                self.pending_play = None;
+                                self.play_collection(&id, shuffle);
+                            }
+                        }
+                    }
+                }
+                Msg::Suggest(q, list) => {
+                    if *self.search_text.borrow().trim() == q {
+                        *self.suggestions.borrow_mut() = list;
+                    }
+                }
+                Msg::Radio { gen, result, advance } => {
+                    if gen != self.radio_gen {
+                        continue;
+                    }
+                    self.radio_pending = false;
+                    match result {
+                        Ok(items) => {
+                            let have: HashSet<String> = self.queue.iter().map(|i| i.id.clone()).collect();
+                            let before = self.queue.len();
+                            self.queue.extend(items.into_iter().filter(|i| !have.contains(&i.id)));
+                            if advance && self.queue.len() > before && !self.loading {
+                                self.cur = Some(before);
+                                self.start_current();
+                            }
+                        }
+                        Err(e) => self.error = Some(format!("Couldn't load more songs: {e}")),
+                    }
+                }
+                Msg::Audio(g, r) => {
+                    if g != self.load_gen {
+                        continue;
+                    }
+                    self.loading = false;
+                    match r {
+                        Ok(bytes) => {
+                            self.player.load(bytes, 0.0, true);
+                            self.after_started();
+                        }
+                        Err(e) => {
+                            self.error = Some(e);
+                            self.player.stop();
+                        }
+                    }
+                }
+                Msg::Prefetch(id, r) => {
+                    self.prefetching.remove(&id);
+                    if let Ok(b) = r {
+                        if self.prefetch.len() >= 3 {
+                            self.prefetch.clear();
+                        }
+                        self.prefetch.insert(id, b);
+                    }
+                }
+                Msg::StartPlay(r) => match r {
+                    Ok(item) => self.play_song(item),
+                    Err(e) => self.error = Some(format!("--play: {e}")),
+                },
+                Msg::Lyrics(id, r) => {
+                    if self.lyrics.as_ref().map(|(i, _)| i == &id).unwrap_or(false) {
+                        self.lyrics = Some((id, match r {
+                            Ok(l) => Load::Ready(l),
+                            Err(e) => Load::Failed(e),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    // ───────────────────────────── playback ─────────────────────────────
+
+    fn rand(&mut self, n: usize) -> usize {
+        // xorshift64
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng % n.max(1) as u64) as usize
+    }
+
+    fn play_list(&mut self, items: Vec<Item>, index: usize) {
+        let items: Vec<Item> = items.into_iter().filter(|i| i.is_song()).collect();
+        if items.is_empty() {
+            return;
+        }
+        self.radio_gen += 1;
+        self.radio_pending = false;
+        self.queue = items;
+        self.cur = Some(index.min(self.queue.len() - 1));
+        self.history.clear();
+        self.start_current();
+    }
+
+    /// Play one song and queue its radio behind it.
+    fn play_song(&mut self, item: Item) {
+        self.radio_gen += 1;
+        let gen = self.radio_gen;
+        self.queue = vec![item.clone()];
+        self.cur = Some(0);
+        self.history.clear();
+        self.radio_pending = true;
+        self.start_current();
+        let (id, pl) = (item.id.clone(), item.playlist_id.clone());
+        self.spawn(move |yt, tx| {
+            // The track's own playlist when it has one that isn't a plain radio, else its radio.
+            let r = yt.next(Some(&id), pl.as_deref().filter(|p| p.starts_with("RD")));
+            let _ = tx.send(Msg::Radio { gen, result: r.map_err(|e| format!("{e:#}")), advance: false });
+        });
+    }
+
+    fn play_collection(&mut self, id: &str, shuffle: bool) {
+        let ready = match self.pages.borrow().get(id) {
+            Some(Load::Ready(p)) => Some(p.tracks()),
+            _ => None,
+        };
+        let Some(tracks) = ready else {
+            self.pending_play = Some((id.to_string(), shuffle));
+            self.ensure_page(id);
+            return;
+        };
+        if tracks.is_empty() {
+            self.error = Some("Nothing playable on this page.".into());
+            return;
+        }
+        let start = if shuffle { self.rand(tracks.len()) } else { 0 };
+        if shuffle && !self.lib.shuffle {
+            self.lib.shuffle = true;
+            self.lib.save();
+        }
+        self.play_list(tracks, start);
+    }
+
+    fn start_current(&mut self) {
+        let Some(i) = self.cur else { return };
+        let Some(item) = self.queue.get(i).cloned() else { return };
+        self.load_gen += 1;
+        let g = self.load_gen;
+        self.now = Some(item.clone());
+        self.loading = true;
+        self.error = None;
+        self.player.stop();
+        self.lib.push_recent(&item);
+
+        // lyrics
+        self.lyrics = Some((item.id.clone(), Load::Loading));
+        let (id, title, artist, album, dur) = (
+            item.id.clone(),
+            item.title.clone(),
+            item.artists.first().map(|a| a.name.clone()).unwrap_or_else(|| item.subtitle.split(" • ").next().unwrap_or("").to_string()),
+            item.album.clone(),
+            item.duration,
+        );
+        self.spawn(move |yt, tx| {
+            let r = yt.lyrics(&title, &artist, album.as_deref(), dur).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Lyrics(id, r));
+        });
+
+        if let Some(bytes) = self.prefetch.remove(&item.id) {
+            let _ = self.tx.send(Msg::Audio(g, Ok(bytes)));
+            self.ctx.request_repaint();
+        } else {
+            let id = item.id.clone();
+            self.spawn(move |yt, tx| {
+                let r = yt.fetch_audio(&id, None).map(|(_, b)| Arc::new(b)).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(Msg::Audio(g, r));
+            });
+        }
+    }
+
+    /// The track started: warm up the one after it.
+    fn after_started(&mut self) {
+        let Some(i) = self.cur else { return };
+        let next = if self.lib.shuffle { None } else { self.queue.get(i + 1).cloned() };
+        if let Some(n) = next {
+            if !self.prefetch.contains_key(&n.id) && self.prefetching.insert(n.id.clone()) {
+                self.spawn(move |yt, tx| {
+                    let r = yt.fetch_audio(&n.id, None).map(|(_, b)| Arc::new(b)).map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(Msg::Prefetch(n.id.clone(), r));
+                });
+            }
+        }
+    }
+
+    fn next(&mut self, auto: bool) {
+        let Some(i) = self.cur else { return };
+        if auto && self.lib.repeat == 2 {
+            self.start_current();
+            return;
+        }
+        let n = self.queue.len();
+        let target = if self.lib.shuffle && n > 1 {
+            let mut j = self.rand(n);
+            if j == i {
+                j = (j + 1) % n;
+            }
+            Some(j)
+        } else if i + 1 < n {
+            Some(i + 1)
+        } else if self.lib.repeat == 1 {
+            Some(0)
+        } else {
+            None
+        };
+        match target {
+            Some(j) => {
+                self.history.push(i);
+                self.cur = Some(j);
+                self.start_current();
+            }
+            None => {
+                // End of the queue: ask for more of the same radio, else stop.
+                if !self.radio_pending {
+                    if let Some(last) = self.queue.last().cloned() {
+                        self.radio_pending = true;
+                        let gen = self.radio_gen;
+                        self.spawn(move |yt, tx| {
+                            let r = yt.next(Some(&last.id), None);
+                            let _ = tx.send(Msg::Radio { gen, result: r.map_err(|e| format!("{e:#}")), advance: true });
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn prev(&mut self) {
+        if self.player.position() > 3.0 {
+            self.player.seek(0.0);
+            return;
+        }
+        if let Some(j) = self.history.pop() {
+            self.cur = Some(j);
+            self.start_current();
+        } else if self.cur.is_some() {
+            self.player.seek(0.0);
+        }
+    }
+
+    // ───────────────────────────── actions ─────────────────────────────
+
+    fn navigate(&mut self, route: Route) {
+        if self.route == route {
+            return;
+        }
+        let old = std::mem::replace(&mut self.route, route);
+        self.back.push(old);
+        self.fwd.clear();
+    }
+
+    fn apply(&mut self, acts: Vec<Act>) {
+        for act in acts {
+            match act {
+                Act::PlayList(items, i) => self.play_list(items, i),
+                Act::PlaySong(item) => self.play_song(item),
+                Act::PlayCollection { id, shuffle } => self.play_collection(&id, shuffle),
+                Act::Open(route, hint) => {
+                    if let (Route::Collection(id), Some(h)) = (&route, hint) {
+                        self.hints.borrow_mut().insert(id.clone(), h);
+                    }
+                    self.navigate(route);
+                }
+                Act::Back => {
+                    if let Some(r) = self.back.pop() {
+                        let cur = std::mem::replace(&mut self.route, r);
+                        self.fwd.push(cur);
+                    }
+                }
+                Act::Forward => {
+                    if let Some(r) = self.fwd.pop() {
+                        let cur = std::mem::replace(&mut self.route, r);
+                        self.back.push(cur);
+                    }
+                }
+                Act::Toggle => {
+                    if self.now.is_some() && !self.loading {
+                        self.player.toggle()
+                    }
+                }
+                Act::Next => self.next(false),
+                Act::Prev => self.prev(),
+                Act::Seek(t) => self.player.seek(t),
+                Act::Volume(v) => {
+                    self.player.set_volume(v);
+                    self.lib.volume = v;
+                }
+                Act::ToggleLike(item) => self.lib.toggle_like(&item),
+                Act::ToggleSaved(item) => self.lib.toggle_saved(&item),
+                Act::PlayNext(item) => {
+                    if self.queue.is_empty() {
+                        self.play_song(item);
+                    } else {
+                        let at = self.cur.map(|c| c + 1).unwrap_or(0).min(self.queue.len());
+                        self.queue.insert(at, item);
+                    }
+                }
+                Act::AddQueue(item) => {
+                    if self.queue.is_empty() {
+                        self.play_song(item);
+                    } else {
+                        self.queue.push(item);
+                    }
+                }
+                Act::JumpQueue(i) => {
+                    if i < self.queue.len() {
+                        if let Some(c) = self.cur {
+                            self.history.push(c);
+                        }
+                        self.cur = Some(i);
+                        self.start_current();
+                    }
+                }
+                Act::RemoveFromQueue(i) => {
+                    if i < self.queue.len() && Some(i) != self.cur {
+                        self.queue.remove(i);
+                        if let Some(c) = self.cur {
+                            if i < c {
+                                self.cur = Some(c - 1);
+                            }
+                        }
+                        self.history.clear();
+                    }
+                }
+                Act::ClearQueue => {
+                    if let Some(c) = self.cur {
+                        let now = self.queue[c].clone();
+                        self.queue = vec![now];
+                        self.cur = Some(0);
+                        self.history.clear();
+                    }
+                }
+                Act::ToggleShuffle => {
+                    self.lib.shuffle = !self.lib.shuffle;
+                    self.lib.save();
+                }
+                Act::CycleRepeat => {
+                    self.lib.repeat = (self.lib.repeat + 1) % 3;
+                    self.lib.save();
+                }
+                Act::ToggleLyrics => self.show_lyrics.set(!self.show_lyrics.get()),
+                Act::ClearHistory => {
+                    self.lib.recent.clear();
+                    self.lib.save();
+                }
+                Act::RefreshHome => {
+                    *self.home.borrow_mut() = Default::default();
+                }
+            }
+        }
+    }
+
+    pub fn back_is_empty(&self) -> bool {
+        self.back.is_empty()
+    }
+    pub fn fwd_is_empty(&self) -> bool {
+        self.fwd.is_empty()
+    }
+
+    pub fn push(&self, act: Act) {
+        self.acts.borrow_mut().push(act);
+    }
+
+    /// Whole-queue state used by the player bar.
+    pub fn play_state(&self) -> PlayState {
+        self.player.state()
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.imgs.pump();
+        self.drain_messages();
+
+        // track ended -> next
+        if !self.loading && self.player.state() == PlayState::Ended {
+            self.next(true);
+        }
+        if self.player.state() == PlayState::Failed {
+            if let Some(e) = self.player.take_error() {
+                self.error = Some(format!("Playback failed: {e}"));
+            }
+            self.loading = false;
+        }
+
+        // suggestions, debounced
+        if let Some(t) = self.search_edited.get() {
+            if t.elapsed().as_millis() > 220 {
+                self.search_edited.set(None);
+                self.request_suggestions();
+            }
+        }
+
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
+            self.focus_search.set(true);
+        } else if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Slash)) {
+            self.focus_search.set(true);
+        }
+
+        // keyboard (only while no text field has focus)
+        if !ctx.wants_keyboard_input() {
+            let (space, left, right, up, down, ctrl) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Space),
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.modifiers.command,
+                )
+            });
+            if space {
+                self.push(Act::Toggle);
+            }
+            if left || right {
+                if ctrl {
+                    self.push(if right { Act::Next } else { Act::Prev });
+                } else if self.now.is_some() {
+                    let t = self.player.position() + if right { 5.0 } else { -5.0 };
+                    self.push(Act::Seek(t.max(0.0)));
+                }
+            }
+            if up || down {
+                let v = (self.player.volume() + if up { 0.05 } else { -0.05 }).clamp(0.0, 1.0);
+                self.push(Act::Volume(v));
+            }
+        }
+
+        // hardware media keys / system overlay
+        if let Some(media) = &self.media {
+            for cmd in media.poll() {
+                use media::MediaCmd::*;
+                match cmd {
+                    Play if self.player.state() == PlayState::Paused => self.push(Act::Toggle),
+                    Pause if self.player.state() == PlayState::Playing => self.push(Act::Toggle),
+                    Toggle => self.push(Act::Toggle),
+                    Next => self.push(Act::Next),
+                    Prev => self.push(Act::Prev),
+                    Stop if self.player.state() == PlayState::Playing => self.push(Act::Toggle),
+                    SeekTo(t) => self.push(Act::Seek(t)),
+                    SeekBy(d) => self.push(Act::Seek((self.player.position() + d).max(0.0))),
+                    _ => {}
+                }
+            }
+        }
+
+        self.draw(ctx);
+
+        let acts = std::mem::take(&mut *self.acts.borrow_mut());
+        self.apply(acts);
+
+        let (st, pos, dur) = (self.player.state(), self.player.position(), self.player.duration());
+        if let Some(media) = &mut self.media {
+            media.sync(self.now.as_ref(), st, pos, dur);
+        }
+
+        // keep the clock moving while audio plays
+        if self.player.state() == PlayState::Playing || self.loading {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        // Only when it changes: a viewport command every frame keeps the event loop spinning.
+        let title = match &self.now {
+            Some(n) => format!("{} — {} · BitChord", n.title, n.artist_line()),
+            None => "BitChord".to_string(),
+        };
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.lib.save();
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("BitChord")
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([960.0, 620.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "BitChord",
+        options,
+        Box::new(|cc| match App::new(cc) {
+            Ok(app) => Ok(Box::new(app)),
+            Err(e) => Err(format!("BitChord couldn't start: {e:#}").into()),
+        }),
+    )
+}
+
+#[allow(dead_code)]
+fn _kind_is_used(_: Kind) {}

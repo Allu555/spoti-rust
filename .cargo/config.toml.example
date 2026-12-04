@@ -1,0 +1,4 @@
+# OneDrive locks files under build output and causes random "access denied"
+# failures, so build output lives outside the synced Desktop folder.
+[build]
+# target-dir = "C:/path/outside/onedrive/bitchord-target"
