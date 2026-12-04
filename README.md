@@ -9,14 +9,29 @@ no JavaScript runtime. It's a ground-up Rust re-implementation of the behaviour 
 [BitChord](https://github.com/kushagrasinghx/BitChord) (Android/web). How the original
 works, and how this maps onto it: **[docs/ANALYSIS.md](docs/ANALYSIS.md)**.
 
+## Look
+A dark, neutral, Apple Music-style interface: no bright theme colours, soft hover lifts on cards, a floating player bar and a wavy seek bar that moves while music plays.
+
+| | |
+|---|---|
+| ![Home](docs/screenshots/home.png) **Home** | ![Browse](docs/screenshots/browse.png) **Browse** |
+| ![Album](docs/screenshots/album.png) **Album page** | ![Liked Songs](docs/screenshots/liked.png) **Liked Songs** |
+| ![Library](docs/screenshots/library.png) **Library & your playlists** | ![Lyrics](docs/screenshots/lyrics.png) **Synced lyrics** |
+
+![Now Playing](docs/screenshots/now.png)
+**Now Playing** takes its colours from the cover art and glows around it.
+
 ## Features
 - Search (all / songs / albums / artists / playlists) with live suggestions
-- Home, Explore, Charts, New releases, Moods & genres
-- Album, artist and playlist pages (cover-tinted headers)
+- Home, Browse (charts, new releases, moods & genres)
+- Album, artist and playlist pages in the Apple Music style
 - Playback of YouTube Music audio (AAC, decoded natively → WASAPI), gapless-ish with
   next-track prefetch, seek, volume, shuffle, repeat, queue with automatic radio
 - Time-synced lyrics (LRCLIB) in a side panel; click a line to seek
-- Likes, saved albums/playlists/artists, history (stored in `%APPDATA%\SpotRust\library.json`)
+- Full-screen **Now Playing** themed by the cover art, with a glow
+- **Liked Songs** and your own **playlists**: create them from the sidebar, add songs with right-click → *Add to playlist*, rename, shuffle, delete. Covers are built from the songs (2×2 collage). Stored on this PC.
+- Saved albums/playlists/artists and history (`%APPDATA%\SpotRust\library.json`)
+- Optional Google sign-in (see below) and a web-player fallback for tracks YouTube blocks; ads there are muted
 - Windows media keys + system media overlay (SMTC)
 - Non-Latin titles use Windows' own fallback fonts. CJK should render properly; Indic and Arabic show glyphs but egui does no text shaping, so conjuncts/joining may look wrong
 
@@ -27,7 +42,7 @@ spot-rust.exe --search "daft punk"    # open a search
 spot-rust.exe --play "get lucky"      # search and play the first song
 spot-rust.exe --play-id dQw4w9WgXcQ   # play a video id
 spot-rust.exe --open MPREb_7ltM34kr0mH --lyrics     # open an album / artist (UC…) / playlist, lyrics panel on
-spot-rust.exe --page library          # home | browse | library | queue | settings
+spot-rust.exe --page library          # home | browse | library | liked | queue | settings
 ```
 Keys: `Space` play/pause · `←/→` seek 5 s · `Ctrl+←/→` previous/next · `↑/↓` volume · `Ctrl+K` or `/` search.
 
@@ -51,10 +66,11 @@ network integration: `cargo test -p ytm -- --ignored`.
 | `crates/app` | egui UI, queue/prefetch/radio logic, persistence, Windows media session |
 
 ## Limitations (honest list)
-- **No sign-in yet.** YouTube sometimes answers anonymous requests with *"Sign in to confirm you're
-  not a bot"* (it is per network/session). The app reports this and stops; it deliberately does not
-  try to evade it. A signed-in account (as the original uses) is the supported way past it, plus
-  age-restricted tracks. Not implemented.
+- YouTube sometimes answers anonymous requests with *"Sign in to confirm you're not a bot"*
+  (per network/session). Spot-Rust does not try to evade it; it falls back to playing the track
+  through YouTube Music's own page (below). Signing in does not clear the bot check for the direct audio path.
+- Ads on that fallback path cannot be skipped (only muted); YouTube Premium on the signed-in account removes them.
+- Your YouTube Music account's own liked songs/playlists are not imported yet; Liked Songs and playlists are local.
 - AAC only (no Opus/WebM). No crossfade/Automix, equalizer, downloads/offline, Listen Together,
   Discord presence, Spotify import, scrobbling, bit-perfect output, installer.
 - Playlists show the first ~100 tracks (no continuation paging yet).
