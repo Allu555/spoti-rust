@@ -1,10 +1,12 @@
 //! Client for YouTube Music's private InnerTube API plus lyrics lookup.
 
+pub mod auth;
 pub mod client;
 pub mod lyrics;
 pub mod model;
 pub mod parse;
 
+pub use auth::{AccountInfo, Auth};
 pub use client::{Client, SearchFilter};
 pub use model::*;
 

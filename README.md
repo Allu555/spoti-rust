@@ -57,3 +57,6 @@ network integration: `cargo test -p ytm -- --ignored`.
 - Unofficial API: not affiliated with YouTube/Google; using it may conflict with their Terms of Service.
 
 License: GPL-3.0-or-later (same as the project it re-implements).
+
+## Signing in (optional)
+Settings → Account → *Sign in with Google*. Your password goes only to Google's own page; the session cookies are stored encrypted with Windows DPAPI at `%APPDATA%\BitChord\session.bin` and sent only to youtube.com. *Sign out* deletes them. Whether signing in clears YouTube's "confirm you're not a bot" check can't be guaranteed.

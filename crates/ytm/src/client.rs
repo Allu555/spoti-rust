@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MUSIC_BASE: &str = "https://music.youtube.com/youtubei/v1";
@@ -104,6 +104,8 @@ impl std::error::Error for Unplayable {}
 
 pub struct Client {
     http: reqwest::blocking::Client,
+    /// The signed-in session, if any. Only attached to youtube.com API requests below.
+    auth: RwLock<Option<crate::Auth>>,
     streams: Mutex<HashMap<String, StreamInfo>>,
     /// Clients that refused with something other than "this track is unavailable";
     /// skipped for a while so a dead client doesn't slow every track.
@@ -120,7 +122,52 @@ impl Client {
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .build()?;
-        Ok(Self { http, streams: Default::default(), benched: Default::default() })
+        Ok(Self { http, auth: RwLock::new(None), streams: Default::default(), benched: Default::default() })
+    }
+
+    pub fn set_auth(&self, auth: Option<crate::Auth>) {
+        *self.auth.write().unwrap() = auth;
+        // URLs minted for another identity must not be reused.
+        self.streams.lock().unwrap().clear();
+        self.benched.lock().unwrap().clear();
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.auth.read().unwrap().is_some()
+    }
+
+    /// Add credentials to `req`, but only for the two hosts that belong to YouTube's API.
+    fn with_auth(&self, req: reqwest::blocking::RequestBuilder, origin: &str) -> reqwest::blocking::RequestBuilder {
+        debug_assert!(origin == "https://music.youtube.com" || origin == "https://www.youtube.com");
+        let guard = self.auth.read().unwrap();
+        match guard.as_ref() {
+            Some(a) => a.headers(origin).into_iter().fold(req, |r, (k, v)| r.header(k, v)),
+            None => req,
+        }
+    }
+
+    /// Who the session belongs to. An error means the session is not (or no longer) valid:
+    /// a login counts only when `account_menu` returns an account header.
+    pub fn account(&self) -> Result<crate::AccountInfo> {
+        if !self.is_signed_in() {
+            bail!("not signed in");
+        }
+        let v = self.music_post("account/account_menu", json!({}))?;
+        let mut headers = Vec::new();
+        parse::find_all_key(&v, "activeAccountHeaderRenderer", &mut headers);
+        let h = headers.first().ok_or_else(|| anyhow!("YouTube did not recognise this session (signed out or expired)"))?;
+        let name = parse::runs_text(&h["accountName"]);
+        if name.is_empty() {
+            bail!("account header had no name");
+        }
+        Ok(crate::AccountInfo {
+            name,
+            photo: h["accountPhoto"]["thumbnails"]
+                .as_array()
+                .and_then(|a| a.last())
+                .and_then(|t| t["url"].as_str())
+                .map(String::from),
+        })
     }
 
     pub fn http(&self) -> &reqwest::blocking::Client {
@@ -132,11 +179,14 @@ impl Client {
             "clientName": "WEB_REMIX", "clientVersion": WEB_REMIX_VERSION, "hl": "en", "gl": "US"
         }});
         let resp = self
-            .http
-            .post(format!("{MUSIC_BASE}/{endpoint}?prettyPrint=false"))
-            .header("Origin", "https://music.youtube.com")
-            .header("User-Agent", WEB_UA)
-            .header("Content-Type", "application/json")
+            .with_auth(
+                self.http
+                    .post(format!("{MUSIC_BASE}/{endpoint}?prettyPrint=false"))
+                    .header("Origin", "https://music.youtube.com")
+                    .header("User-Agent", WEB_UA)
+                    .header("Content-Type", "application/json"),
+                "https://music.youtube.com",
+            )
             .body(body.to_string())
             .send()
             .with_context(|| format!("{endpoint}: request failed"))?;
@@ -155,13 +205,16 @@ impl Client {
     pub fn home_more(&self, token: &str) -> Result<Home> {
         let enc = token.replace('%', "%25").replace('+', "%2B").replace('=', "%3D");
         let v = self
-            .http
-            .post(format!(
-                "{MUSIC_BASE}/browse?ctoken={enc}&continuation={enc}&type=next&prettyPrint=false"
-            ))
-            .header("Origin", "https://music.youtube.com")
-            .header("User-Agent", WEB_UA)
-            .header("Content-Type", "application/json")
+            .with_auth(
+                self.http
+                    .post(format!(
+                        "{MUSIC_BASE}/browse?ctoken={enc}&continuation={enc}&type=next&prettyPrint=false"
+                    ))
+                    .header("Origin", "https://music.youtube.com")
+                    .header("User-Agent", WEB_UA)
+                    .header("Content-Type", "application/json"),
+                "https://music.youtube.com",
+            )
             .body(
                 json!({"context": {"client": {"clientName":"WEB_REMIX","clientVersion":WEB_REMIX_VERSION,"hl":"en","gl":"US"}}})
                     .to_string(),
@@ -276,7 +329,11 @@ impl Client {
                     // answer about this track and this session, not a quirk of one client.
                     // Asking again as a different client would be working around it, so stop.
                     if let Some(v) = e.downcast_ref::<Unplayable>() {
-                        return Err(anyhow!(v.explain()));
+                        let mut m = v.explain();
+                        if self.is_signed_in() {
+                            m = format!("You're signed in, but YouTube still refused this track: {} ({})", v.reason, v.status);
+                        }
+                        return Err(anyhow!(m));
                     }
                     self.benched.lock().unwrap().insert(id.name, now() + 600);
                     errors.push(format!("{}: {msg}", id.name));
@@ -295,10 +352,13 @@ impl Client {
         });
         // No `adPlaybackContext`: it caps the stream at ~70 s.
         let resp = self
-            .http
-            .post(PLAYER_URL)
-            .header("User-Agent", id.ua)
-            .header("Content-Type", "application/json")
+            .with_auth(
+                self.http
+                    .post(PLAYER_URL)
+                    .header("User-Agent", id.ua)
+                    .header("Content-Type", "application/json"),
+                "https://www.youtube.com",
+            )
             .body(body.to_string())
             .send()?;
         let status = resp.status();

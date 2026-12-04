@@ -1,0 +1,84 @@
+//! The sign-in window. Runs as its own short-lived process (`bitchord --login-window`) so that
+//! its event loop, WebView2 profile and crashes are isolated from the player, and so the cookies
+//! go straight from the browser into DPAPI-encrypted storage without crossing a pipe.
+//!
+//! The user types their password into Google's real login page; this program never sees it.
+//! Only the resulting session cookies for music.youtube.com are kept.
+
+use crate::secure;
+use std::time::{Duration, Instant};
+
+const LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&prompt=select_account&continue=https%3A%2F%2Fmusic.youtube.com%2F";
+
+/// Exit code 0 = session saved, 1 = window closed without signing in, 2 = failed.
+pub fn run() -> i32 {
+    use tao::dpi::LogicalSize;
+    use tao::event::{Event, StartCause, WindowEvent};
+    use tao::event_loop::{ControlFlow, EventLoop};
+    use tao::window::WindowBuilder;
+    use wry::{WebContext, WebViewBuilder};
+
+    // Start from a clean profile so a leftover Google login can't be picked up silently,
+    // and the user chooses the account explicitly.
+    let dir = secure::webview_dir();
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return 2;
+    }
+
+    let event_loop = EventLoop::new();
+    let Ok(window) = WindowBuilder::new()
+        .with_title("Sign in to YouTube Music — BitChord")
+        .with_inner_size(LogicalSize::new(520.0, 760.0))
+        .build(&event_loop)
+    else {
+        return 2;
+    };
+    let mut ctx = WebContext::new(Some(dir.clone()));
+    let Ok(webview) = WebViewBuilder::with_web_context(&mut ctx).with_url(LOGIN_URL).build(&window) else {
+        return 2;
+    };
+
+    let mut good_polls = 0u32;
+    let started = Instant::now();
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(1000));
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                let _ = std::fs::remove_dir_all(&dir);
+                std::process::exit(1);
+            }
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                if started.elapsed() > Duration::from_secs(15 * 60) {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    std::process::exit(1);
+                }
+                // Done once Google has sent the user back to YouTube Music with a session.
+                let on_music = webview.url().map(|u| u.starts_with("https://music.youtube.com")).unwrap_or(false);
+                if !on_music {
+                    good_polls = 0;
+                    return;
+                }
+                let cookies: Vec<(String, String)> = webview
+                    .cookies_for_url("https://music.youtube.com/")
+                    .map(|v| v.iter().map(|c| (c.name().to_string(), c.value().to_string())).collect())
+                    .unwrap_or_default();
+                if ytm::Auth::from_cookies(&cookies, 0).is_some() {
+                    good_polls += 1;
+                    if good_polls >= 2 {
+                        // two consecutive polls: the cookies have settled
+                        let code = match secure::save(&cookies, 0) {
+                            Ok(()) => 0,
+                            Err(_) => 2,
+                        };
+                        let _ = std::fs::remove_dir_all(&dir); // no long-lived Google login left behind
+                        std::process::exit(code);
+                    }
+                } else {
+                    good_polls = 0;
+                }
+            }
+            _ => {}
+        }
+    });
+}

@@ -2,7 +2,10 @@
 
 mod images;
 mod library;
+#[cfg(windows)]
+mod login;
 mod media;
+mod secure;
 mod theme;
 mod views;
 
@@ -61,6 +64,19 @@ pub enum Act {
     ToggleLyrics,
     RefreshHome,
     ClearHistory,
+    SignIn,
+    SignOut,
+}
+
+#[derive(Clone)]
+pub enum AuthState {
+    SignedOut,
+    /// The sign-in window is open.
+    SigningIn,
+    /// A session exists; asking YouTube whether it is still valid.
+    Verifying,
+    SignedIn(ytm::AccountInfo),
+    Failed(String),
 }
 
 pub enum Msg {
@@ -76,6 +92,9 @@ pub enum Msg {
     Lyrics(String, Result<Option<Lyrics>, String>),
     /// A `--play <query>` startup request resolved to a song.
     StartPlay(Result<Item, String>),
+    Account(Result<ytm::AccountInfo, String>),
+    /// The sign-in window process exited with this code (0 = session saved).
+    LoginDone(i32),
 }
 
 pub const HOME_PARTS: usize = 4;
@@ -88,6 +107,7 @@ pub struct App {
     pub player: audio::Player,
     pub imgs: images::ImageCache,
     pub lib: Library,
+    pub auth: AuthState,
 
     // navigation
     pub route: Route,
@@ -154,6 +174,7 @@ impl App {
             player,
             imgs,
             lib,
+            auth: AuthState::SignedOut,
             route: Route::Home,
             back: vec![],
             fwd: vec![],
@@ -193,8 +214,65 @@ impl App {
             last_title: String::new(),
             media: media::Media::new(cc),
         };
+        app.restore_session();
         app.startup_args();
         Ok(app)
+    }
+
+    /// Load the encrypted session (if any) and check with YouTube that it still works.
+    fn restore_session(&mut self) {
+        match secure::load() {
+            Ok(Some(auth)) => {
+                self.yt.set_auth(Some(auth));
+                self.verify_account();
+            }
+            Ok(None) => {}
+            Err(e) => self.auth = AuthState::Failed(format!("Saved sign-in couldn't be read ({e}). Sign in again.")),
+        }
+    }
+
+    fn verify_account(&mut self) {
+        self.auth = AuthState::Verifying;
+        let (yt, tx, ctx) = (self.yt.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Account(yt.account().map_err(|e| format!("{e:#}"))));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Cached pages were fetched under the old identity; drop them after sign-in/out.
+    fn reset_data(&mut self) {
+        *self.home.borrow_mut() = Default::default();
+        *self.cats.borrow_mut() = None;
+        self.cat_shelves.borrow_mut().clear();
+        self.search.borrow_mut().clear();
+        self.pages.borrow_mut().clear();
+        self.prefetch.clear();
+        self.error = None;
+    }
+
+    fn start_login(&mut self) {
+        if matches!(self.auth, AuthState::SigningIn) {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            self.auth = AuthState::SigningIn;
+            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+            std::thread::spawn(move || {
+                let code = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| std::process::Command::new(exe).arg("--login-window").status().ok())
+                    .and_then(|s| s.code())
+                    .unwrap_or(2);
+                let _ = tx.send(Msg::LoginDone(code));
+                ctx.request_repaint();
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            self.auth = AuthState::Failed("Sign-in is only available on Windows".into());
+        }
     }
 
     /// `--search <q>`, `--play <q>`, `--open <browseId>`, `--lyrics`: handy for shortcuts and tests.
@@ -440,6 +518,27 @@ impl App {
                 Msg::StartPlay(r) => match r {
                     Ok(item) => self.play_song(item),
                     Err(e) => self.error = Some(format!("--play: {e}")),
+                },
+                Msg::LoginDone(code) => match code {
+                    0 => match secure::load() {
+                        Ok(Some(a)) => {
+                            self.yt.set_auth(Some(a));
+                            self.reset_data();
+                            self.verify_account();
+                        }
+                        _ => self.auth = AuthState::Failed("Signed in, but the session couldn't be saved.".into()),
+                    },
+                    1 => self.auth = if self.yt.is_signed_in() { self.auth.clone() } else { AuthState::SignedOut },
+                    _ => self.auth = AuthState::Failed("The sign-in window failed to open (is the WebView2 runtime installed?).".into()),
+                },
+                Msg::Account(r) => match r {
+                    Ok(info) => self.auth = AuthState::SignedIn(info),
+                    Err(e) => {
+                        // Session rejected: forget it rather than keep sending dead credentials.
+                        self.yt.set_auth(None);
+                        secure::clear();
+                        self.auth = AuthState::Failed(format!("Signed out: {e}"));
+                    }
                 },
                 Msg::Lyrics(id, r) => {
                     if self.lyrics.as_ref().map(|(i, _)| i == &id).unwrap_or(false) {
@@ -726,6 +825,13 @@ impl App {
                     self.lib.recent.clear();
                     self.lib.save();
                 }
+                Act::SignIn => self.start_login(),
+                Act::SignOut => {
+                    self.yt.set_auth(None);
+                    secure::clear();
+                    self.auth = AuthState::SignedOut;
+                    self.reset_data();
+                }
                 Act::RefreshHome => {
                     *self.home.borrow_mut() = Default::default();
                 }
@@ -858,6 +964,10 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--login-window") {
+        std::process::exit(login::run());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("BitChord")

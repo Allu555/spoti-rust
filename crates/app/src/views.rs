@@ -1256,7 +1256,33 @@ impl App {
             ui.label(RichText::new("The next track is downloaded in the background while the current one plays.").color(MUTED));
             ui.add_space(10.0);
             self.heading(ui, "Account");
-            ui.label(RichText::new("Not signed in. Some tracks (age-restricted ones, and any YouTube flags as needing a bot check) need your own signed-in account, which isn't implemented yet.").color(MUTED));
+            match &self.auth {
+                crate::AuthState::SignedIn(a) => {
+                    ui.label(RichText::new(format!("Signed in as {}", a.name)).strong());
+                    ui.label(RichText::new("Your session is stored encrypted (Windows DPAPI) on this PC and is sent only to youtube.com.").color(MUTED));
+                    ui.add_space(6.0);
+                    if self.pill(ui, "Sign out", false).clicked() {
+                        self.push(Act::SignOut);
+                    }
+                }
+                crate::AuthState::SigningIn => {
+                    ui.label(RichText::new("Finish signing in in the sign-in window…").color(MUTED));
+                }
+                crate::AuthState::Verifying => {
+                    ui.label(RichText::new("Checking your session…").color(MUTED));
+                }
+                other => {
+                    if let crate::AuthState::Failed(e) = other {
+                        ui.label(RichText::new(e.clone()).color(Color32::from_rgb(255, 130, 130)));
+                        ui.add_space(4.0);
+                    }
+                    ui.label(RichText::new("Not signed in. Signing in with your own Google account helps with age-restricted tracks and YouTube's \"confirm you're not a bot\" check. You type your password into Google's own page; BitChord never sees it.").color(MUTED));
+                    ui.add_space(6.0);
+                    if self.pill(ui, "Sign in with Google", true).clicked() {
+                        self.push(Act::SignIn);
+                    }
+                }
+            }
             ui.add_space(10.0);
             self.heading(ui, "Your data");
             ui.label(RichText::new(format!("Likes, saved items, history and settings are stored on this PC in {}", crate::library::data_dir().display())).color(MUTED));

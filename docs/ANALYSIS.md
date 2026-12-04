@@ -103,11 +103,22 @@ Workspace (`crates/`):
   pipeline.
 
 ### Not implemented (deferred, not forgotten)
-Sign-in with a Google account (needed for age-restricted tracks and for getting past
-bot checks); Opus/WebM (only AAC is decoded); crossfade/**Automix** (needs the ONNX
+Opus/WebM (only AAC is decoded); crossfade/**Automix** (needs the ONNX
 models + beat analysis + time-stretch); Listen Together client; Discord RPC; Spotify
 import; scrobbling; downloads/offline; word-level lyric providers other than LRCLIB;
 equalizer; bit-perfect output; installer.
+
+### Sign-in (implemented, secure by design)
+Settings → Account → *Sign in with Google* opens Google's real login page in a WebView2 window
+run as a **separate short-lived process** (`bitchord --login-window`). BitChord never sees the
+password; once the browser lands on music.youtube.com with a session, only that site's cookies are
+read and encrypted with **Windows DPAPI** (bound to your Windows user, plus an app-specific
+entropy) into `%APPDATA%\BitChord\session.bin`. The login browser profile is wiped before and
+after. Requests use `SAPISIDHASH` auth and the cookies are attached **only** to the two YouTube API
+hosts. Sign out deletes the file. A session counts only if YouTube's `account_menu` confirms it;
+a rejected session is deleted automatically.
+**Unverified:** whether being signed in clears the bot check on the native-client player
+endpoint. If YouTube still refuses, the app says so explicitly.
 
 ### Legal note
 Like the original, this talks to an unofficial API and is not affiliated with YouTube

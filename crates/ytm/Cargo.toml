@@ -9,3 +9,4 @@ serde_json = { version = "1", features = ["preserve_order"] }
 anyhow = "1"
 # native-tls = Schannel on Windows: no C toolchain needed (rustls/ring would need one).
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls", "gzip"] }
+sha1 = "0.10"
