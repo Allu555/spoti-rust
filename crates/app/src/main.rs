@@ -65,6 +65,7 @@ pub enum Act {
     ToggleShuffle,
     CycleRepeat,
     ToggleLyrics,
+    ToggleNowPlaying,
     RefreshHome,
     ClearHistory,
     SignIn,
@@ -119,6 +120,7 @@ pub struct App {
     pub web_on: bool,
     pub web_show: bool,
     blocked_note: String,
+    web_retried: bool,
 
     // navigation
     pub route: Route,
@@ -156,6 +158,7 @@ pub struct App {
     pub search_edited: Cell<Option<Instant>>,
     pub filter: Cell<SearchFilter>,
     pub show_lyrics: Cell<bool>,
+    pub show_now_playing: Cell<bool>,
     pub seek_drag: Cell<Option<f64>>,
     pub acts: RefCell<Vec<Act>>,
     pub expanded: RefCell<HashSet<String>>,
@@ -190,6 +193,7 @@ impl App {
             web_on: false,
             web_show: false,
             blocked_note: String::new(),
+            web_retried: false,
             route: Route::Home,
             back: vec![],
             fwd: vec![],
@@ -219,6 +223,7 @@ impl App {
             search_edited: Cell::new(None),
             filter: Cell::new(SearchFilter::All),
             show_lyrics: Cell::new(false),
+            show_now_playing: Cell::new(false),
             seek_drag: Cell::new(None),
             acts: RefCell::new(vec![]),
             expanded: RefCell::new(HashSet::new()),
@@ -756,6 +761,22 @@ impl App {
         }
     }
 
+    /// What to show instead of the artist line while a track runs through the web player.
+    pub fn web_status(&self) -> Option<String> {
+        if !self.web_on {
+            return None;
+        }
+        let w = self.web.as_ref()?;
+        Some(if !w.state.seen {
+            "Starting via YouTube Music…".to_string()
+        } else if w.state.ad {
+            "Ad playing — YouTube Music".to_string()
+        } else {
+            let a = self.now.as_ref().map(|n| n.artist_line()).unwrap_or_default();
+            format!("{a} · via YouTube Music")
+        })
+    }
+
     pub fn p_pos(&self) -> f64 {
         match (&self.web, self.web_on) {
             (Some(w), true) => if w.state.ad { 0.0 } else { w.state.t },
@@ -822,6 +843,7 @@ impl App {
                     }
                 }
             }
+            self.web_retried = false;
             if let Some(w) = self.web.as_mut() {
                 w.load(&id);
             }
@@ -867,6 +889,14 @@ impl App {
             if seen && d > 1.0 {
                 self.loading = false;
                 self.error = None;
+            } else if waited > std::time::Duration::from_secs(15) && !self.web_retried {
+                // The page sometimes stalls on a fast track change; one fresh load usually fixes it.
+                self.web_retried = true;
+                if let (Some(id), Some(w)) = (self.now.as_ref().map(|n| n.id.clone()), self.web.as_mut()) {
+                    let at = w.requested_at;
+                    w.load(&id);
+                    w.requested_at = at;
+                }
             } else if waited > std::time::Duration::from_secs(40) {
                 self.loading = false;
                 self.error = Some(format!(
@@ -996,6 +1026,7 @@ impl App {
                     self.lib.save();
                 }
                 Act::ToggleLyrics => self.show_lyrics.set(!self.show_lyrics.get()),
+                Act::ToggleNowPlaying => self.show_now_playing.set(!self.show_now_playing.get()),
                 Act::ClearHistory => {
                     self.lib.recent.clear();
                     self.lib.save();
@@ -1072,6 +1103,9 @@ impl eframe::App for App {
 
         // keyboard (only while no text field has focus)
         if !ctx.wants_keyboard_input() {
+            if self.show_now_playing.get() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.show_now_playing.set(false);
+            }
             let (space, left, right, up, down, ctrl) = ctx.input(|i| {
                 (
                     i.key_pressed(egui::Key::Space),

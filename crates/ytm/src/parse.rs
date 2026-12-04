@@ -495,24 +495,55 @@ pub fn parse_shelves(v: &Value, what: &str) -> Result<Vec<Shelf>> {
     Ok(shelves)
 }
 
-/// The "Moods & genres" tiles.
+/// The "Moods & genres" tiles, grouped by their section header ("Moods & moments", "Genres", ...).
 pub fn parse_categories(v: &Value) -> Result<Vec<Category>> {
     check_envelope(v, "categories")?;
-    let mut found = Vec::new();
-    find_all_key(v, "musicNavigationButtonRenderer", &mut found);
-    let cats: Vec<Category> = found
-        .into_iter()
-        .filter_map(|b| {
-            let ep = &b["clickCommand"]["browseEndpoint"];
-            Some(Category {
-                title: runs_text(&b["buttonText"]),
-                browse_id: ep["browseId"].as_str()?.to_string(),
-                params: ep["params"].as_str().map(String::from),
-                color: b["solid"]["leftStripeColor"].as_u64().map(|c| c as u32),
+    let mut cats = Vec::new();
+    let mut grids = Vec::new();
+    find_all_key(v, "gridRenderer", &mut grids);
+    for g in grids {
+        let section = {
+            let s = runs_text(&g["header"]["gridHeaderRenderer"]["title"]);
+            if s.is_empty() { "Moods & genres".to_string() } else { s }
+        };
+        if let Some(items) = g["items"].as_array() {
+            for it in items {
+                if let Some(b) = it.get("musicNavigationButtonRenderer") {
+                    let ep = &b["clickCommand"]["browseEndpoint"];
+                    if let Some(bid) = ep["browseId"].as_str() {
+                        let title = runs_text(&b["buttonText"]);
+                        if !title.is_empty() {
+                            cats.push(Category {
+                                section: section.clone(),
+                                title,
+                                browse_id: bid.to_string(),
+                                params: ep["params"].as_str().map(String::from),
+                                color: b["solid"]["leftStripeColor"].as_u64().map(|c| c as u32),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if cats.is_empty() {
+        let mut found = Vec::new();
+        find_all_key(v, "musicNavigationButtonRenderer", &mut found);
+        cats = found
+            .into_iter()
+            .filter_map(|b| {
+                let ep = &b["clickCommand"]["browseEndpoint"];
+                Some(Category {
+                    section: "Moods & genres".to_string(),
+                    title: runs_text(&b["buttonText"]),
+                    browse_id: ep["browseId"].as_str()?.to_string(),
+                    params: ep["params"].as_str().map(String::from),
+                    color: b["solid"]["leftStripeColor"].as_u64().map(|c| c as u32),
+                })
             })
-        })
-        .filter(|c| !c.title.is_empty())
-        .collect();
+            .filter(|c| !c.title.is_empty())
+            .collect();
+    }
     if cats.is_empty() {
         bail!("categories: no tiles found");
     }
@@ -786,6 +817,7 @@ mod tests {
         let c = parse_categories(&fixture("moods.json")).unwrap();
         assert!(c.len() >= 20);
         assert!(c[0].params.is_some());
+        assert_eq!(c[0].section, "Moods & moments");
     }
 
     #[test]

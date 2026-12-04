@@ -88,6 +88,7 @@ impl Page {
 /// A "Moods & genres" tile.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Category {
+    pub section: String,
     pub title: String,
     pub browse_id: String,
     pub params: Option<String>,

@@ -1,16 +1,19 @@
 //! Colours, global style and hand-drawn icons (the bundled fonts have no icon glyphs
-//! we can rely on, so transport buttons are painted).
+//! we can rely on, so transport and navigation icons are painted).
 
 use eframe::egui::{self, epaint, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke};
 
-pub const BG: Color32 = Color32::from_rgb(20, 20, 22);
-pub const SIDEBAR: Color32 = Color32::from_rgb(28, 28, 31);
-pub const BAR: Color32 = Color32::from_rgb(34, 34, 38);
-pub const ELEV: Color32 = Color32::from_rgb(44, 44, 49);
-pub const HOVER: Color32 = Color32::from_rgb(56, 56, 62);
+pub const BG: Color32 = Color32::from_rgb(14, 14, 17);
+pub const SIDEBAR: Color32 = Color32::from_rgb(20, 20, 24);
+pub const BAR: Color32 = Color32::from_rgb(24, 24, 29);
+pub const ELEV: Color32 = Color32::from_rgb(34, 34, 40);
+pub const HOVER: Color32 = Color32::from_rgb(48, 48, 56);
+pub const BORDER: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 16);
+pub const BORDER_STRONG: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 32);
 pub const ACCENT: Color32 = Color32::from_rgb(250, 45, 72);
+pub const ACCENT_HI: Color32 = Color32::from_rgb(255, 86, 110);
 pub const TEXT: Color32 = Color32::from_rgb(245, 245, 247);
-pub const MUTED: Color32 = Color32::from_rgb(152, 152, 160);
+pub const MUTED: Color32 = Color32::from_rgb(152, 152, 162);
 
 pub fn apply(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
@@ -20,11 +23,11 @@ pub fn apply(ctx: &egui::Context) {
     v.faint_bg_color = ELEV;
     v.override_text_color = Some(TEXT);
     v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.hyperlink_color = ACCENT;
+    v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    v.hyperlink_color = ACCENT_HI;
     v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(10);
-    v.window_stroke = Stroke::new(1.0, HOVER);
+    v.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
         w.corner_radius = CornerRadius::same(8);
     }
@@ -41,13 +44,12 @@ pub fn apply(ctx: &egui::Context) {
     ctx.style_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
-        s.spacing.scroll.bar_width = 8.0;
+        s.spacing.scroll.bar_width = 7.0;
         s.spacing.scroll.floating = true;
     });
 }
 
 /// Vertical gradient behind page headers.
-#[allow(dead_code)]
 pub fn vgradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
     painter.add(vgradient_shape(rect, top, bottom));
 }
@@ -64,27 +66,86 @@ pub fn vgradient_shape(rect: Rect, top: Color32, bottom: Color32) -> epaint::Sha
     epaint::Shape::mesh(mesh)
 }
 
+/// Horizontal gradient for ambient player bar tinting and accents.
+pub fn hgradient(painter: &Painter, rect: Rect, left: Color32, right: Color32) {
+    let mut mesh = epaint::Mesh::default();
+    let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
+    mesh.colored_vertex(Pos2::new(l, t), left);
+    mesh.colored_vertex(Pos2::new(r, t), right);
+    mesh.colored_vertex(Pos2::new(r, b), right);
+    mesh.colored_vertex(Pos2::new(l, b), left);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(epaint::Shape::mesh(mesh));
+}
+
+/// Four-corner gradient for rich immersive backdrops.
+pub fn quad_gradient(painter: &Painter, rect: Rect, tl: Color32, tr: Color32, br: Color32, bl: Color32) {
+    let mut mesh = epaint::Mesh::default();
+    let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
+    mesh.colored_vertex(Pos2::new(l, t), tl);
+    mesh.colored_vertex(Pos2::new(r, t), tr);
+    mesh.colored_vertex(Pos2::new(r, b), br);
+    mesh.colored_vertex(Pos2::new(l, b), bl);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(epaint::Shape::mesh(mesh));
+}
+
+/// Soft layered drop shadow / glow around a rounded rectangle.
+pub fn paint_shadow(painter: &Painter, rect: Rect, radius: u8, spread: f32, color: Color32) {
+    let layers = 4;
+    for i in 1..=layers {
+        let f = i as f32 / layers as f32;
+        let expand = spread * f;
+        let alpha = ((color.a() as f32) * (1.0 - f * 0.72) / (layers as f32 * 0.55)).round().clamp(0.0, 255.0) as u8;
+        let c = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+        let r = rect.expand(expand).translate(vec2(0.0, expand * 0.28));
+        painter.rect_filled(r, CornerRadius::same(radius.saturating_add(expand as u8)), c);
+    }
+}
+
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
-    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+    Color32::from_rgba_unmultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
+}
+
+pub fn with_alpha(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
 /// Darken a colour so white text stays readable on it.
 pub fn tint(c: Color32) -> Color32 {
-    mix(c, BG, 0.55)
+    mix(c, BG, 0.52)
 }
 
 /// Draw a texture cropped to a centred square with rounded corners.
 pub fn paint_art(painter: &Painter, rect: Rect, tex: &egui::TextureHandle, radius: u8) {
+    paint_art_cover(painter, rect, tex, radius, Color32::WHITE, 0.0);
+}
+
+/// Draw a texture aspect-filled (cropped to fit) into any rectangle, with tint and optional zoom.
+pub fn paint_art_cover(painter: &Painter, rect: Rect, tex: &egui::TextureHandle, radius: u8, tint: Color32, zoom: f32) {
     let s = tex.size_vec2();
-    let uv = if s.x > s.y {
-        let m = (1.0 - s.y / s.x) / 2.0;
-        Rect::from_min_max(Pos2::new(m, 0.0), Pos2::new(1.0 - m, 1.0))
+    let tex_aspect = s.x / s.y.max(1.0);
+    let rect_aspect = rect.width() / rect.height().max(1.0);
+    let (mut u0, mut v0, mut u1, mut v1) = if tex_aspect > rect_aspect {
+        let m = (1.0 - rect_aspect / tex_aspect) * 0.5;
+        (m, 0.0, 1.0 - m, 1.0)
     } else {
-        let m = (1.0 - s.x / s.y) / 2.0;
-        Rect::from_min_max(Pos2::new(0.0, m), Pos2::new(1.0, 1.0 - m))
+        let m = (1.0 - tex_aspect / rect_aspect) * 0.5;
+        (0.0, m, 1.0, 1.0 - m)
     };
-    painter.add(epaint::RectShape::filled(rect, CornerRadius::same(radius), Color32::WHITE).with_texture(tex.id(), uv));
+    let z = zoom.clamp(0.0, 0.25);
+    let du = (u1 - u0) * z * 0.5;
+    let dv = (v1 - v0) * z * 0.5;
+    u0 += du;
+    u1 -= du;
+    v0 += dv;
+    v1 -= dv;
+    let uv = Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1));
+    painter.add(epaint::RectShape::filled(rect, CornerRadius::same(radius), tint).with_texture(tex.id(), uv));
 }
 
 pub fn placeholder(painter: &Painter, rect: Rect, radius: u8) {
@@ -131,7 +192,7 @@ pub fn icon_prev(p: &Painter, c: Pos2, s: f32, color: Color32) {
 }
 
 pub fn icon_shuffle(p: &Painter, c: Pos2, s: f32, color: Color32) {
-    let st = Stroke::new(1.8, color);
+    let st = Stroke::new(1.8_f32, color);
     let (l, r) = (-s * 1.1, s * 0.9);
     p.add(epaint::PathShape::line(vec![c + vec2(l, s * 0.7), c + vec2(-s * 0.2, s * 0.7), c + vec2(s * 0.3, -s * 0.7), c + vec2(r, -s * 0.7)], st));
     p.add(epaint::PathShape::line(vec![c + vec2(l, -s * 0.7), c + vec2(-s * 0.2, -s * 0.7), c + vec2(s * 0.3, s * 0.7), c + vec2(r, s * 0.7)], st));
@@ -140,7 +201,7 @@ pub fn icon_shuffle(p: &Painter, c: Pos2, s: f32, color: Color32) {
 }
 
 pub fn icon_repeat(p: &Painter, c: Pos2, s: f32, color: Color32, one: bool) {
-    let st = Stroke::new(1.8, color);
+    let st = Stroke::new(1.8_f32, color);
     let (w, h) = (s * 1.1, s * 0.7);
     p.add(epaint::PathShape::closed_line(
         vec![c + vec2(-w, -h), c + vec2(w, -h), c + vec2(w, h), c + vec2(-w, h)],
@@ -172,7 +233,7 @@ pub fn icon_heart(p: &Painter, c: Pos2, s: f32, color: Color32, filled: bool) {
                 c + vec2(x, -y) * (s / 14.0)
             })
             .collect();
-        p.add(epaint::PathShape::closed_line(pts, Stroke::new(1.6, color)));
+        p.add(epaint::PathShape::closed_line(pts, Stroke::new(1.6_f32, color)));
     }
 }
 
@@ -189,12 +250,14 @@ pub fn icon_volume(p: &Painter, c: Pos2, s: f32, color: Color32, level: f32) {
         color,
         Stroke::NONE,
     ));
-    let st = Stroke::new(1.6, color);
+    let st = Stroke::new(1.6_f32, color);
     let arc = |r: f32| -> Vec<Pos2> {
-        (-4..=4).map(|i| {
-            let a = i as f32 * 0.2;
-            c + vec2(s * 0.3 + r * a.cos(), r * a.sin())
-        }).collect()
+        (-4..=4)
+            .map(|i| {
+                let a = i as f32 * 0.2;
+                c + vec2(s * 0.3 + r * a.cos(), r * a.sin())
+            })
+            .collect()
     };
     if level > 0.0 {
         p.add(epaint::PathShape::line(arc(s * 0.55), st));
@@ -206,13 +269,100 @@ pub fn icon_volume(p: &Painter, c: Pos2, s: f32, color: Color32, level: f32) {
 
 pub fn icon_queue(p: &Painter, c: Pos2, s: f32, color: Color32) {
     for (i, w) in [1.0f32, 1.0, 0.65].iter().enumerate() {
-        let y = -s * 0.8 + i as f32 * s * 0.8;
-        p.line_segment([c + vec2(-s, y), c + vec2(-s + 2.0 * s * w, y)], Stroke::new(1.8, color));
+        let y = -s * 0.75 + i as f32 * s * 0.75;
+        p.line_segment([c + vec2(-s, y), c + vec2(-s + 2.0 * s * w, y)], Stroke::new(1.8_f32, color));
+    }
+}
+
+pub fn icon_home(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    let st = Stroke::new(1.7_f32, color);
+    p.add(epaint::PathShape::line(
+        vec![c + vec2(-s, -s * 0.1), c + vec2(0.0, -s * 0.95), c + vec2(s, -s * 0.1)],
+        st,
+    ));
+    p.add(epaint::PathShape::line(
+        vec![
+            c + vec2(-s * 0.72, -s * 0.25),
+            c + vec2(-s * 0.72, s * 0.85),
+            c + vec2(s * 0.72, s * 0.85),
+            c + vec2(s * 0.72, -s * 0.25),
+        ],
+        st,
+    ));
+}
+
+pub fn icon_browse(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    let st = Stroke::new(1.6_f32, color);
+    let gap = s * 0.22;
+    let cell = s * 0.72;
+    for dx in [-1.0_f32, 1.0] {
+        for dy in [-1.0_f32, 1.0] {
+            let center = c + vec2(dx * (cell * 0.5 + gap * 0.5), dy * (cell * 0.5 + gap * 0.5));
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(cell, cell)),
+                CornerRadius::same(2),
+                st,
+                egui::StrokeKind::Middle,
+            );
+        }
+    }
+}
+
+pub fn icon_library(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    let st = Stroke::new(1.7_f32, color);
+    p.line_segment([c + vec2(-s * 0.75, -s * 0.85), c + vec2(-s * 0.75, s * 0.85)], st);
+    p.line_segment([c + vec2(-s * 0.15, -s * 0.85), c + vec2(-s * 0.15, s * 0.85)], st);
+    p.line_segment([c + vec2(s * 0.4, -s * 0.8), c + vec2(s * 0.85, s * 0.85)], st);
+}
+
+pub fn icon_settings(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    let st = Stroke::new(1.6_f32, color);
+    p.circle_stroke(c, s * 0.48, st);
+    for i in 0..6 {
+        let a = i as f32 * std::f32::consts::TAU / 6.0;
+        let dir = vec2(a.cos(), a.sin());
+        p.line_segment([c + dir * (s * 0.68), c + dir * (s * 0.98)], Stroke::new(2.0_f32, color));
+    }
+}
+
+pub fn icon_close(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    let st = Stroke::new(1.7_f32, color);
+    p.line_segment([c + vec2(-s, -s), c + vec2(s, s)], st);
+    p.line_segment([c + vec2(-s, s), c + vec2(s, -s)], st);
+}
+
+pub fn icon_expand(p: &Painter, c: Pos2, s: f32, color: Color32, compress: bool) {
+    let st = Stroke::new(1.6_f32, color);
+    let len = s * 0.45;
+    for (dx, dy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        if compress {
+            let corner = c + vec2(dx * s * 0.35, dy * s * 0.35);
+            p.line_segment([corner, corner + vec2(0.0, dy * len)], st);
+            p.line_segment([corner, corner + vec2(dx * len, 0.0)], st);
+        } else {
+            let corner = c + vec2(dx * s * 0.85, dy * s * 0.85);
+            p.line_segment([corner, corner - vec2(dx * len, 0.0)], st);
+            p.line_segment([corner, corner - vec2(0.0, dy * len)], st);
+        }
+    }
+}
+
+pub fn icon_lyrics_bubble(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    let st = Stroke::new(1.5_f32, color);
+    let r = Rect::from_center_size(c + vec2(0.0, -s * 0.1), vec2(s * 1.9, s * 1.45));
+    p.rect_stroke(r, CornerRadius::same(3), st, egui::StrokeKind::Middle);
+    p.line_segment([c + vec2(-s * 0.48, -s * 0.28), c + vec2(s * 0.48, -s * 0.28)], st);
+    p.line_segment([c + vec2(-s * 0.48, s * 0.12), c + vec2(s * 0.25, s * 0.12)], st);
+}
+
+pub fn icon_more(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    for dx in [-s * 0.65, 0.0, s * 0.65] {
+        p.circle_filled(c + vec2(dx, 0.0), s * 0.18, color);
     }
 }
 
 pub fn icon_search(p: &Painter, c: Pos2, s: f32, color: Color32) {
-    let st = Stroke::new(1.8, color);
+    let st = Stroke::new(1.8_f32, color);
     p.circle_stroke(c + vec2(-s * 0.2, -s * 0.2), s * 0.7, st);
     p.line_segment([c + vec2(s * 0.3, s * 0.3), c + vec2(s * 0.9, s * 0.9)], st);
 }
@@ -221,7 +371,7 @@ pub fn icon_back(p: &Painter, c: Pos2, s: f32, color: Color32, right: bool) {
     let d = if right { -1.0 } else { 1.0 };
     p.add(epaint::PathShape::line(
         vec![c + vec2(s * 0.4 * d, -s), c + vec2(-s * 0.4 * d, 0.0), c + vec2(s * 0.4 * d, s)],
-        Stroke::new(2.0, color),
+        Stroke::new(2.0_f32, color),
     ));
 }
 

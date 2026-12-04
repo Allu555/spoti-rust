@@ -10,8 +10,18 @@ use eframe::egui::{
 };
 use ytm::{Item, Kind, Lyrics, Page, SearchFilter, Shelf};
 
-const SIDEBAR_W: f32 = 232.0;
-const BAR_H: f32 = 88.0;
+const SIDEBAR_W: f32 = 236.0;
+const BAR_H: f32 = 94.0;
+
+#[derive(Clone, Copy)]
+enum NavIcon {
+    Home,
+    Browse,
+    Library,
+    Queue,
+    Settings,
+    Collection,
+}
 
 #[derive(Clone, Copy)]
 enum Play<'a> {
@@ -28,6 +38,10 @@ fn fmt_time(secs: f64) -> String {
 
 impl App {
     pub fn draw(&self, ctx: &egui::Context) {
+        if self.show_now_playing.get() && self.now.is_some() {
+            self.now_playing_view(ctx);
+            return;
+        }
         self.side_panel(ctx);
         self.player_bar(ctx);
         if let Some(e) = &self.error {
@@ -53,88 +67,144 @@ impl App {
 
     // ───────────────────────────── chrome ─────────────────────────────
 
+    fn now_accent(&self) -> Option<Color32> {
+        let now = self.now.as_ref()?;
+        let url = now.thumb.as_deref()?;
+        let sized = ytm::parse::resize_thumb(url, 160);
+        self.imgs.get(&sized).map(|(_, c)| c).or_else(|| {
+            let big = ytm::parse::resize_thumb(url, 544);
+            self.imgs.get(&big).map(|(_, c)| c)
+        })
+    }
+
     fn side_panel(&self, ctx: &egui::Context) {
+        let playing = self.play_state() == PlayState::Playing;
         egui::SidePanel::left("nav")
             .exact_width(SIDEBAR_W)
             .resizable(false)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(14, 16)))
+            .frame(
+                egui::Frame::new()
+                    .fill(SIDEBAR)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(14, 16)),
+            )
             .show(ctx, |ui| {
-                // logo
+                // logo with soft glow & animated equaliser bars when playing
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::same(8), Color32::from_rgb(184, 60, 181));
-                    // five equaliser bars (matches assets/logo.png)
-                    for (i, h) in [8.0f32, 14.0, 20.0, 14.0, 8.0].iter().enumerate() {
-                        let x = r.left() + 5.0 + i as f32 * 4.2;
+                    let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                    let logo_col = Color32::from_rgb(184, 60, 181);
+                    paint_shadow(ui.painter(), r, 9, 5.0, with_alpha(logo_col, 90));
+                    ui.painter().rect_filled(r, CornerRadius::same(9), logo_col);
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(r.min, vec2(r.width(), r.height() * 0.45)),
+                        CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 },
+                        Color32::from_white_alpha(28),
+                    );
+                    let t = if playing { ui.input(|i| i.time) as f32 } else { 0.0 };
+                    for (i, base_h) in [8.0f32, 14.0, 20.0, 14.0, 8.0].iter().enumerate() {
+                        let h = if playing {
+                            (base_h * (0.65 + 0.45 * ((t * 5.2 + i as f32 * 1.1).sin() * 0.5 + 0.5))).clamp(5.0, 22.0)
+                        } else {
+                            *base_h
+                        };
+                        let x = r.left() + 5.5 + i as f32 * 4.3;
                         let cy = r.center().y;
                         ui.painter().rect_filled(
-                            Rect::from_min_max(Pos2::new(x, cy - h / 2.0), Pos2::new(x + 2.6, cy + h / 2.0)),
+                            Rect::from_min_max(Pos2::new(x, cy - h / 2.0), Pos2::new(x + 2.7, cy + h / 2.0)),
                             CornerRadius::same(1),
                             Color32::WHITE,
                         );
                     }
-                    ui.label(RichText::new("Spot-Rust").size(20.0).strong());
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Spot-Rust").size(19.0).strong());
                 });
                 ui.add_space(18.0);
 
-                let items: [(&str, Route); 4] = [
-                    ("Home", Route::Home),
-                    ("Browse", Route::Browse),
-                    ("Library", Route::Library),
-                    ("Queue", Route::Queue),
+                let items: [(&str, NavIcon, Route); 4] = [
+                    ("Home", NavIcon::Home, Route::Home),
+                    ("Browse", NavIcon::Browse, Route::Browse),
+                    ("Library", NavIcon::Library, Route::Library),
+                    ("Queue", NavIcon::Queue, Route::Queue),
                 ];
-                for (label, route) in items {
-                    if self.nav_item(ui, label, self.route == route) {
+                for (label, icon, route) in items {
+                    if self.nav_item(ui, label, icon, self.route == route) {
                         self.push(Act::Open(route, None));
                     }
                 }
 
                 if !self.lib.saved.is_empty() {
-                    ui.add_space(18.0);
-                    ui.label(RichText::new("SAVED").size(11.0).color(MUTED));
+                    ui.add_space(14.0);
+                    let (div, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().line_segment([div.left_center(), div.right_center()], Stroke::new(1.0_f32, BORDER));
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("SAVED").size(11.0).color(MUTED).strong());
+                    ui.add_space(2.0);
                     for it in self.lib.saved.iter().take(10) {
                         let active = matches!(&self.route, Route::Collection(id) if *id == it.id);
-                        if self.nav_item(ui, &it.title, active) {
+                        if self.nav_item(ui, &it.title, NavIcon::Collection, active) {
                             self.push(Act::Open(Route::Collection(it.id.clone()), Some(it.clone())));
                         }
                     }
                 }
 
                 ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
-                    if self.nav_item(ui, "Settings", self.route == Route::Settings) {
+                    ui.add_space(4.0);
+                    if self.nav_item(ui, "Settings", NavIcon::Settings, self.route == Route::Settings) {
                         self.push(Act::Open(Route::Settings, None));
                     }
+                    ui.add_space(6.0);
+                    let (div, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().line_segment([div.left_center(), div.right_center()], Stroke::new(1.0_f32, BORDER));
                 });
             });
     }
 
-    fn nav_item(&self, ui: &mut Ui, label: &str, active: bool) -> bool {
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    fn nav_item(&self, ui: &mut Ui, label: &str, icon: NavIcon, active: bool) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+        let hover_t = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
         if active {
-            ui.painter().rect_filled(rect, CornerRadius::same(8), ELEV);
-        } else if resp.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(38, 38, 42));
+            ui.painter().rect_filled(rect, CornerRadius::same(9), ELEV);
+            ui.painter().rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
+            let pill = Rect::from_center_size(Pos2::new(rect.left() + 2.5, rect.center().y), vec2(3.5, 18.0));
+            ui.painter().rect_filled(pill, CornerRadius::same(2), ACCENT);
+        } else if hover_t > 0.01 {
+            ui.painter().rect_filled(rect, CornerRadius::same(9), with_alpha(ELEV, (hover_t * 210.0) as u8));
         }
-        let color = if active { ACCENT } else { TEXT };
-        let text = self.elide(ui, label, FontId::proportional(15.0), rect.width() - 24.0);
-        ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(15.0), color);
+
+        let icon_col = if active { ACCENT } else { mix(MUTED, TEXT, hover_t) };
+        let ic = Pos2::new(rect.left() + 22.0, rect.center().y);
+        match icon {
+            NavIcon::Home => icon_home(ui.painter(), ic, 7.5, icon_col),
+            NavIcon::Browse => icon_browse(ui.painter(), ic, 7.5, icon_col),
+            NavIcon::Library => icon_library(ui.painter(), ic, 7.5, icon_col),
+            NavIcon::Queue => icon_queue(ui.painter(), ic, 7.5, icon_col),
+            NavIcon::Settings => icon_settings(ui.painter(), ic, 7.5, icon_col),
+            NavIcon::Collection => {
+                ui.painter().circle_filled(ic, 3.2, icon_col);
+            }
+        }
+
+        let text_col = if active { Color32::WHITE } else { mix(Color32::from_rgb(205, 205, 214), TEXT, hover_t) };
+        let text = self.elide(ui, label, FontId::proportional(14.5), rect.width() - 48.0);
+        ui.painter().text(rect.left_center() + vec2(38.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(14.5), text_col);
         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
     }
 
     fn top_bar(&self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top")
-            .exact_height(56.0)
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(20, 10)))
+            .exact_height(58.0)
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(22, 10)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let can_back = !self.back_is_empty();
                     let can_fwd = !self.fwd_is_empty();
                     for (right, enabled) in [(false, can_back), (true, can_fwd)] {
                         let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                        if enabled && resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(16), ELEV);
-                        }
-                        icon_back(ui.painter(), r.center(), 7.0, if enabled { TEXT } else { HOVER }, right);
+                        let ht = if enabled { ui.ctx().animate_bool_responsive(resp.id, resp.hovered()) } else { 0.0 };
+                        let bg = mix(SIDEBAR, HOVER, ht);
+                        ui.painter().circle_filled(r.center(), 16.0, bg);
+                        ui.painter().circle_stroke(r.center(), 16.0, Stroke::new(1.0_f32, BORDER));
+                        icon_back(ui.painter(), r.center(), 6.5, if enabled { mix(TEXT, Color32::WHITE, ht) } else { HOVER }, right);
                         if enabled && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             self.push(if right { Act::Forward } else { Act::Back });
                         }
@@ -146,20 +216,31 @@ impl App {
     }
 
     fn search_box(&self, ui: &mut Ui) {
-        let width = 420.0f32.min(ui.available_width());
-        let frame = egui::Frame::new().fill(ELEV).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(12, 6));
+        let width = 440.0f32.min(ui.available_width());
+        let search_id = ui.id().with("search_frame");
+        let was_focused = ui.data(|d| d.get_temp::<bool>(search_id).unwrap_or(false));
+        let focus_t = ui.ctx().animate_bool_responsive(search_id, was_focused);
+        let stroke_col = mix(BORDER, ACCENT, focus_t * 0.85);
+        let bg_col = mix(SIDEBAR, ELEV, 0.75 + focus_t * 0.25);
+
+        let frame = egui::Frame::new()
+            .fill(bg_col)
+            .stroke(Stroke::new(1.0_f32, stroke_col))
+            .corner_radius(CornerRadius::same(18))
+            .inner_margin(Margin::symmetric(14, 7));
         let mut submit: Option<String> = None;
         let out = frame.show(ui, |ui| {
-            ui.set_width(width - 24.0);
+            ui.set_width(width - 28.0);
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                icon_search(ui.painter(), r.center(), 7.0, MUTED);
+                icon_search(ui.painter(), r.center(), 7.0, mix(MUTED, ACCENT_HI, focus_t));
                 let mut text = self.search_text.borrow_mut();
+                let is_empty = text.is_empty();
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut *text)
                         .hint_text("Search songs, albums, artists")
                         .frame(false)
-                        .desired_width(f32::INFINITY),
+                        .desired_width((width - 108.0).max(100.0)),
                 );
                 if self.focus_search.take() {
                     resp.request_focus();
@@ -174,31 +255,54 @@ impl App {
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.trim().is_empty() {
                     submit = Some(text.trim().to_string());
                 }
+                if !is_empty {
+                    let (cr, cresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                    if cresp.hovered() {
+                        ui.painter().circle_filled(cr.center(), 9.0, HOVER);
+                    }
+                    icon_close(ui.painter(), cr.center(), 4.2, if cresp.hovered() { TEXT } else { MUTED });
+                    if cresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        text.clear();
+                        self.suggestions.borrow_mut().clear();
+                    }
+                } else if !resp.has_focus() {
+                    let (kr, _) = ui.allocate_exact_size(vec2(44.0, 18.0), Sense::hover());
+                    ui.painter().rect_filled(kr, CornerRadius::same(5), ELEV);
+                    ui.painter().rect_stroke(kr, CornerRadius::same(5), Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
+                    ui.painter().text(kr.center(), Align2::CENTER_CENTER, "Ctrl+K", FontId::proportional(10.5), MUTED);
+                }
                 (resp.has_focus(), resp.rect)
             })
             .inner
         });
-        let (focused, field_rect) = out.inner;
-        let _ = field_rect;
+        let (focused, _field_rect) = out.inner;
+        ui.data_mut(|d| d.insert_temp(search_id, focused));
 
         // suggestions popup
         let sugg = self.suggestions.borrow().clone();
         if (focused || self.suggest_hover.get()) && !sugg.is_empty() && submit.is_none() {
             let pos = out.response.rect.left_bottom() + vec2(0.0, 6.0);
             let area = egui::Area::new(egui::Id::new("suggest")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).fill(BAR).show(ui, |ui| {
-                    ui.set_width(width - 20.0);
-                    for s in sugg.iter().take(8) {
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-                        if resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(6), HOVER);
+                egui::Frame::popup(ui.style())
+                    .fill(BAR)
+                    .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::symmetric(8, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 16.0);
+                        for s in sugg.iter().take(8) {
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(r, CornerRadius::same(7), ELEV);
+                            }
+                            icon_search(ui.painter(), r.left_center() + vec2(14.0, 0.0), 5.5, MUTED);
+                            let label = self.elide(ui, s, FontId::proportional(14.0), r.width() - 36.0);
+                            ui.painter().text(r.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), TEXT);
+                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                submit = Some(s.clone());
+                            }
                         }
-                        ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, s, FontId::proportional(14.0), TEXT);
-                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            submit = Some(s.clone());
-                        }
-                    }
-                });
+                    });
             });
             let hover = ui.ctx().pointer_hover_pos().map(|p| area.response.rect.contains(p)).unwrap_or(false);
             self.suggest_hover.set(hover);
@@ -225,13 +329,24 @@ impl App {
     }
 
     fn player_bar(&self, ctx: &egui::Context) {
+        let now_col = self.now_accent();
         egui::TopBottomPanel::bottom("player")
             .exact_height(BAR_H)
-            .frame(egui::Frame::new().fill(BAR).inner_margin(Margin::symmetric(16, 10)))
+            .frame(egui::Frame::new().fill(BAR).inner_margin(Margin::symmetric(18, 12)))
             .show(ctx, |ui| {
+                let outer = ui.clip_rect();
+                if let Some(c) = now_col {
+                    let left_tint = mix(BAR, c, 0.22);
+                    hgradient(ui.painter(), outer, left_tint, BAR);
+                }
+                ui.painter().line_segment(
+                    [Pos2::new(outer.left(), outer.top() + 0.5), Pos2::new(outer.right(), outer.top() + 0.5)],
+                    Stroke::new(1.0_f32, BORDER_STRONG),
+                );
+
                 let full = ui.max_rect();
                 let left_w = 300.0;
-                let right_w = 270.0;
+                let right_w = 278.0;
                 let mid_w = (full.width() - left_w - right_w - 32.0).max(280.0);
 
                 // left: now playing
@@ -239,13 +354,32 @@ impl App {
                 ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
                     ui.horizontal_centered(|ui| {
                         if let Some(n) = &self.now {
-                            self.art(ui, n.thumb.as_deref(), 62.0, 8);
+                            let (art_r, _) = ui.allocate_exact_size(vec2(62.0, 62.0), Sense::click());
+                            if let Some(c) = now_col {
+                                paint_shadow(ui.painter(), art_r, 8, 6.0, with_alpha(c, 95));
+                            } else {
+                                paint_shadow(ui.painter(), art_r, 8, 5.0, Color32::from_black_alpha(120));
+                            }
+                            self.paint_art_at(ui, art_r, n.thumb.as_deref(), 8);
+                            let art_resp = ui.interact(art_r, ui.id().with("now_art"), Sense::click());
+                            if art_resp.hovered() {
+                                ui.painter().rect_filled(art_r, CornerRadius::same(8), Color32::from_black_alpha(120));
+                                icon_expand(ui.painter(), art_r.center(), 8.0, Color32::WHITE, false);
+                            }
+                            if art_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                self.push(Act::ToggleNowPlaying);
+                            }
+                            ui.add_space(4.0);
                             ui.vertical(|ui| {
-                                ui.add_space(8.0);
-                                let w = left_w - 62.0 - 52.0;
+                                ui.add_space(10.0);
+                                let w = left_w - 62.0 - 58.0;
                                 let t = self.elide(ui, &n.title, FontId::proportional(15.0), w);
-                                ui.label(RichText::new(t).size(15.0).strong());
-                                let a = self.elide(ui, &n.artist_line(), FontId::proportional(13.0), w);
+                                let tresp = ui.add(egui::Label::new(RichText::new(t).size(15.0).strong()).sense(Sense::click()));
+                                if tresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    self.push(Act::ToggleNowPlaying);
+                                }
+                                let line = self.web_status().unwrap_or_else(|| n.artist_line());
+                                let a = self.elide(ui, &line, FontId::proportional(13.0), w);
                                 ui.label(RichText::new(a).size(13.0).color(MUTED));
                             });
                             self.heart_button(ui, n);
@@ -266,15 +400,25 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             // volume
                             let mut vol = self.player.volume().min(1.0);
-                            let (r, resp) = ui.allocate_exact_size(vec2(90.0, 20.0), Sense::click_and_drag());
+                            let (r, resp) = ui.allocate_exact_size(vec2(92.0, 22.0), Sense::click_and_drag());
                             if let Some(p) = resp.interact_pointer_pos() {
                                 vol = ((p.x - r.left()) / r.width()).clamp(0.0, 1.0);
                                 self.push(Act::Volume(vol));
                             }
-                            self.slider_paint(ui, r, vol as f64, resp.hovered() || resp.dragged());
+                            self.slider_paint(ui, r, vol as f64, resp.hovered() || resp.dragged(), resp.id);
                             let (ir, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
                             icon_volume(ui.painter(), ir.center(), 7.0, MUTED, vol);
-                            ui.add_space(8.0);
+                            ui.add_space(6.0);
+                            if self.now.is_some() {
+                                let (er, eresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                                if eresp.hovered() {
+                                    ui.painter().circle_filled(er.center(), 14.0, ELEV);
+                                }
+                                icon_expand(ui.painter(), er.center(), 6.0, if eresp.hovered() { TEXT } else { MUTED }, false);
+                                if eresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    self.push(Act::ToggleNowPlaying);
+                                }
+                            }
                             if self.chip(ui, "Queue", self.route == Route::Queue).clicked() {
                                 self.push(Act::Open(Route::Queue, None));
                             }
@@ -291,28 +435,48 @@ impl App {
         let state = self.play_state();
         let playing = state == PlayState::Playing;
         ui.vertical(|ui| {
-            ui.add_space(2.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
             // buttons row
-            let btn_row = ui.allocate_ui_with_layout(vec2(w, 36.0), egui::Layout::left_to_right(Align::Center), |ui| {
+            let btn_row = ui.allocate_ui_with_layout(vec2(w, 40.0), egui::Layout::left_to_right(Align::Center), |ui| {
                 let gap = 14.0;
-                let total = 5.0 * 36.0 + 4.0 * gap;
+                let total = 5.0 * 38.0 + 4.0 * gap;
                 ui.add_space(((w - total) / 2.0).max(0.0));
                 ui.spacing_mut().item_spacing.x = gap;
+
                 // shuffle
-                let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-                icon_shuffle(ui.painter(), r.center(), 8.0, if self.lib.shuffle { ACCENT } else { MUTED });
+                let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+                if ht > 0.01 {
+                    ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
+                }
+                icon_shuffle(ui.painter(), r.center(), 8.0, if self.lib.shuffle { ACCENT } else { mix(MUTED, TEXT, ht) });
+                if self.lib.shuffle {
+                    ui.painter().circle_filled(r.center() + vec2(0.0, 14.0), 2.0, ACCENT);
+                }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::ToggleShuffle);
                 }
+
                 // prev
-                let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-                icon_prev(ui.painter(), r.center(), 9.0, if resp.hovered() { Color32::WHITE } else { TEXT });
+                let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+                if ht > 0.01 {
+                    ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
+                }
+                icon_prev(ui.painter(), r.center(), 9.0, mix(TEXT, Color32::WHITE, ht));
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Prev);
                 }
-                // play / pause
-                let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-                ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { Color32::WHITE } else { TEXT });
+
+                // play / pause with glow & press scale
+                let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+                let pressed = resp.is_pointer_button_down_on();
+                let rad = if pressed { 17.0 } else { 18.5 + ht * 1.0 };
+                let glow_col = if playing { with_alpha(ACCENT, 80) } else { with_alpha(Color32::WHITE, (35.0 + ht * 45.0) as u8) };
+                ui.painter().circle_filled(r.center(), rad + 4.5, glow_col);
+                let fill = if playing { mix(Color32::WHITE, ACCENT_HI, ht * 0.15) } else { mix(TEXT, Color32::WHITE, ht) };
+                ui.painter().circle_filled(r.center(), rad, fill);
                 if self.loading {
                     egui::Spinner::new().color(BG).paint_at(ui, Rect::from_center_size(r.center(), vec2(18.0, 18.0)));
                 } else if playing {
@@ -323,15 +487,28 @@ impl App {
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Toggle);
                 }
+
                 // next
-                let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-                icon_next(ui.painter(), r.center(), 9.0, if resp.hovered() { Color32::WHITE } else { TEXT });
+                let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+                if ht > 0.01 {
+                    ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
+                }
+                icon_next(ui.painter(), r.center(), 9.0, mix(TEXT, Color32::WHITE, ht));
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Next);
                 }
+
                 // repeat
-                let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-                icon_repeat(ui.painter(), r.center(), 8.0, if self.lib.repeat > 0 { ACCENT } else { MUTED }, self.lib.repeat == 2);
+                let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+                if ht > 0.01 {
+                    ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
+                }
+                icon_repeat(ui.painter(), r.center(), 8.0, if self.lib.repeat > 0 { ACCENT } else { mix(MUTED, TEXT, ht) }, self.lib.repeat == 2);
+                if self.lib.repeat > 0 {
+                    ui.painter().circle_filled(r.center() + vec2(0.0, 14.0), 2.0, ACCENT);
+                }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::CycleRepeat);
                 }
@@ -344,10 +521,11 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let label_w = 40.0;
-                ui.allocate_ui_with_layout(vec2(label_w, 16.0), egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.allocate_ui_with_layout(vec2(label_w, 20.0), egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(fmt_time(pos)).size(11.5).color(MUTED));
                 });
-                let (r, resp) = ui.allocate_exact_size(vec2(w - 2.0 * label_w - 16.0, 16.0), Sense::click_and_drag());
+                let (r, resp) = ui.allocate_exact_size(vec2(w - 2.0 * label_w - 16.0, 20.0), Sense::click_and_drag());
+                let hot = resp.hovered() || resp.dragged();
                 if dur > 0.0 {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let f = ((p.x - r.left()) / r.width()).clamp(0.0, 1.0) as f64;
@@ -363,32 +541,57 @@ impl App {
                             self.push(Act::Seek(t));
                         }
                     }
+                    if hot {
+                        if let Some(hp) = resp.hover_pos() {
+                            let hf = ((hp.x - r.left()) / r.width()).clamp(0.0, 1.0) as f64;
+                            let preview = fmt_time(hf * dur);
+                            let tip_pos = Pos2::new(hp.x.clamp(r.left() + 18.0, r.right() - 18.0), r.top() - 12.0);
+                            let tip_r = Rect::from_center_size(tip_pos, vec2(42.0, 18.0));
+                            ui.painter().rect_filled(tip_r, CornerRadius::same(5), ELEV);
+                            ui.painter().rect_stroke(tip_r, CornerRadius::same(5), Stroke::new(1.0_f32, BORDER_STRONG), egui::StrokeKind::Inside);
+                            ui.painter().text(tip_r.center(), Align2::CENTER_CENTER, preview, FontId::proportional(10.5), TEXT);
+                        }
+                    }
                 }
-                self.slider_paint(ui, r, if dur > 0.0 { pos / dur } else { 0.0 }, resp.hovered() || resp.dragged());
+                self.slider_paint(ui, r, if dur > 0.0 { pos / dur } else { 0.0 }, hot, resp.id);
                 ui.label(RichText::new(fmt_time(dur)).size(11.5).color(MUTED));
             });
         });
     }
 
-    fn slider_paint(&self, ui: &Ui, r: Rect, frac: f64, hot: bool) {
+    fn slider_paint(&self, ui: &Ui, r: Rect, frac: f64, hot: bool, id: egui::Id) {
+        let ht = ui.ctx().animate_bool_responsive(id, hot);
         let p = ui.painter();
         let y = r.center().y;
-        let track = Rect::from_min_max(Pos2::new(r.left(), y - 2.0), Pos2::new(r.right(), y + 2.0));
-        p.rect_filled(track, CornerRadius::same(2), HOVER);
+        let half_h = 2.0 + ht * 1.0;
+        let track = Rect::from_min_max(Pos2::new(r.left(), y - half_h), Pos2::new(r.right(), y + half_h));
+        p.rect_filled(track, CornerRadius::same(3), HOVER);
         let x = r.left() + r.width() * frac.clamp(0.0, 1.0) as f32;
         let fill = Rect::from_min_max(track.min, Pos2::new(x, track.max.y));
-        p.rect_filled(fill, CornerRadius::same(2), if hot { ACCENT } else { TEXT });
-        if hot {
-            p.circle_filled(Pos2::new(x, y), 6.0, Color32::WHITE);
+        let fill_col = mix(TEXT, ACCENT, ht);
+        p.rect_filled(fill, CornerRadius::same(3), fill_col);
+        if ht > 0.02 {
+            p.circle_filled(Pos2::new(x, y), 9.0 * ht, with_alpha(ACCENT, (ht * 70.0) as u8));
+            p.circle_filled(Pos2::new(x, y), 6.0 * ht, Color32::WHITE);
         }
     }
 
     fn chip(&self, ui: &mut Ui, label: &str, active: bool) -> egui::Response {
         let font = FontId::proportional(13.0);
-        let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x) + 24.0;
+        let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x) + 26.0;
         let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
-        let bg = if active { ACCENT } else if resp.hovered() { HOVER } else { ELEV };
+        let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+        let bg = if active { mix(ACCENT, ACCENT_HI, ht * 0.5) } else { mix(ELEV, HOVER, ht) };
+        if active {
+            paint_shadow(ui.painter(), r, 14, 4.0, with_alpha(ACCENT, 65));
+        }
         ui.painter().rect_filled(r, CornerRadius::same(14), bg);
+        ui.painter().rect_stroke(
+            r,
+            CornerRadius::same(14),
+            Stroke::new(1.0_f32, if active { with_alpha(Color32::WHITE, 45) } else { BORDER }),
+            egui::StrokeKind::Inside,
+        );
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, if active { Color32::WHITE } else { TEXT });
         resp.on_hover_cursor(CursorIcon::PointingHand)
     }
@@ -423,13 +626,6 @@ impl App {
         chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
     }
 
-    /// Cover art at a fixed size. Returns the rect and the picture's average colour.
-    fn art(&self, ui: &mut Ui, url: Option<&str>, size: f32, radius: u8) -> (Rect, Option<Color32>) {
-        let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-        let avg = self.paint_art_at(ui, rect, url, radius);
-        (rect, avg)
-    }
-
     fn paint_art_at(&self, ui: &Ui, rect: Rect, url: Option<&str>, radius: u8) -> Option<Color32> {
         if !ui.is_rect_visible(rect) {
             return None;
@@ -449,24 +645,23 @@ impl App {
     }
 
     fn pill(&self, ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
-        let font = FontId::proportional(15.0);
-        let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x) + 40.0;
+        let font = FontId::proportional(14.5);
+        let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x) + 42.0;
         let (r, resp) = ui.allocate_exact_size(vec2(w, 38.0), Sense::click());
-        let bg = match (primary, resp.hovered()) {
-            (true, true) => Color32::from_rgb(255, 80, 100),
-            (true, false) => ACCENT,
-            (false, true) => HOVER,
-            (false, false) => ELEV,
-        };
+        let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+        let bg = if primary { mix(ACCENT, ACCENT_HI, ht) } else { mix(ELEV, HOVER, ht) };
+        if primary {
+            paint_shadow(ui.painter(), r, 19, 6.0 + ht * 2.0, with_alpha(ACCENT, (75.0 + ht * 40.0) as u8));
+        }
         ui.painter().rect_filled(r, CornerRadius::same(19), bg);
+        ui.painter().rect_stroke(
+            r,
+            CornerRadius::same(19),
+            Stroke::new(1.0_f32, if primary { with_alpha(Color32::WHITE, 45) } else { BORDER }),
+            egui::StrokeKind::Inside,
+        );
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
         resp.on_hover_cursor(CursorIcon::PointingHand)
-    }
-
-    fn heading(&self, ui: &mut Ui, text: &str) {
-        ui.add_space(6.0);
-        ui.label(RichText::new(text).size(22.0).strong());
-        ui.add_space(4.0);
     }
 
     fn page_title(&self, ui: &mut Ui, text: &str) {
@@ -518,32 +713,49 @@ impl App {
 
     fn card(&self, ui: &mut Ui, item: &Item, w: f32) {
         let round = item.kind == Kind::Artist;
-        let text_h = 40.0;
+        let text_h = 42.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, w + text_h), Sense::click());
-        let art_rect = Rect::from_min_size(rect.min, vec2(w, w));
-        if round {
-            // artists: circular crop
-            let r = (w / 2.0) as u8;
-            self.paint_art_at(ui, art_rect, item.thumb.as_deref(), r.min(120));
-        } else {
-            self.paint_art_at(ui, art_rect, item.thumb.as_deref(), 10);
-        }
         let hovered = resp.hovered();
-        if hovered && !round {
-            ui.painter().rect_filled(art_rect, CornerRadius::same(10), Color32::from_black_alpha(70));
+        let ht = ui.ctx().animate_bool_responsive(resp.id, hovered);
+
+        if ht > 0.01 {
+            let bg_rect = rect.expand(6.0);
+            ui.painter().rect_filled(bg_rect, CornerRadius::same(14), with_alpha(ELEV, (ht * 200.0) as u8));
+            ui.painter().rect_stroke(
+                bg_rect,
+                CornerRadius::same(14),
+                Stroke::new(1.0_f32, with_alpha(Color32::WHITE, (ht * 24.0) as u8)),
+                egui::StrokeKind::Inside,
+            );
         }
+
+        let art_rect = Rect::from_min_size(rect.min, vec2(w, w));
+        let art_radius = if round { (w / 2.0).min(120.0) as u8 } else { 10 };
+        paint_shadow(ui.painter(), art_rect, art_radius, 4.0 + ht * 4.0, Color32::from_black_alpha((80.0 + ht * 55.0) as u8));
+        let avg = self.paint_art_at(ui, art_rect, item.thumb.as_deref(), art_radius);
+        if round && ht > 0.01 {
+            ui.painter().circle_stroke(
+                art_rect.center(),
+                art_rect.width() / 2.0,
+                Stroke::new(2.0_f32, with_alpha(avg.unwrap_or(ACCENT), (ht * 180.0) as u8)),
+            );
+        } else if ht > 0.01 && !round {
+            ui.painter().rect_filled(art_rect, CornerRadius::same(10), Color32::from_black_alpha((ht * 65.0) as u8));
+        }
+
         // play overlay for things that play
         let mut play_hit = false;
-        if item.kind != Kind::Artist {
-            let c = art_rect.right_bottom() - vec2(26.0, 26.0);
-            let hit = Rect::from_center_size(c, vec2(36.0, 36.0));
+        if item.kind != Kind::Artist && ht > 0.02 {
+            let slide = (1.0 - ht) * 8.0;
+            let c = art_rect.right_bottom() - vec2(26.0, 26.0 - slide);
+            let hit = Rect::from_center_size(c, vec2(38.0, 38.0));
             let over = ui.input(|i| i.pointer.hover_pos()).map(|p| hit.contains(p)).unwrap_or(false);
-            if hovered {
-                ui.painter().circle_filled(c, 17.0, if over { Color32::WHITE } else { Color32::from_white_alpha(225) });
-                icon_play(ui.painter(), c, 7.0, BG);
-                if over && resp.clicked() {
-                    play_hit = true;
-                }
+            let btn_col = if over { ACCENT_HI } else { ACCENT };
+            ui.painter().circle_filled(c, 20.0, with_alpha(ACCENT, (ht * 80.0) as u8));
+            ui.painter().circle_filled(c, 17.5, with_alpha(btn_col, (ht * 255.0) as u8));
+            icon_play(ui.painter(), c, 7.0, Color32::from_white_alpha((ht * 255.0) as u8));
+            if over && resp.clicked() {
+                play_hit = true;
             }
         }
         let tx = rect.left();
@@ -552,7 +764,7 @@ impl App {
         let ty = rect.top() + w + 8.0;
         let align = if round { Align2::CENTER_TOP } else { Align2::LEFT_TOP };
         let x = if round { rect.center().x } else { tx };
-        ui.painter().text(Pos2::new(x, ty), align, title, FontId::proportional(14.0), TEXT);
+        ui.painter().text(Pos2::new(x, ty), align, title, FontId::proportional(14.0), mix(TEXT, Color32::WHITE, ht));
         ui.painter().text(Pos2::new(x, ty + 18.0), align, sub, FontId::proportional(12.5), MUTED);
 
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -671,10 +883,12 @@ impl App {
                         ui.scroll_with_delta(vec2(-d, 0.0));
                     }
                     ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 16.0;
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.x = 18.0;
                         for it in &shelf.items {
                             self.card(ui, it, 164.0);
                         }
+                        ui.add_space(4.0);
                     });
                 });
         }
@@ -703,11 +917,18 @@ impl App {
                 continue;
             }
             let is_cur = now_id == Some(item.id.as_str());
+            let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
             let p = ui.painter();
-            if resp.hovered() {
-                p.rect_filled(rect, CornerRadius::same(8), ELEV);
+            if is_cur {
+                let bg = mix(mix(BG, ACCENT, 0.13), ELEV, ht * 0.5);
+                p.rect_filled(rect, CornerRadius::same(9), bg);
+                p.rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0_f32, with_alpha(ACCENT, 70)), egui::StrokeKind::Inside);
+                let pill = Rect::from_center_size(Pos2::new(rect.left() + 2.5, rect.center().y), vec2(3.0, 20.0));
+                p.rect_filled(pill, CornerRadius::same(2), ACCENT);
+            } else if ht > 0.01 {
+                p.rect_filled(rect, CornerRadius::same(9), with_alpha(ELEV, (ht * 230.0) as u8));
             } else if i % 2 == 0 && numbered {
-                p.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(25, 25, 28));
+                p.rect_filled(rect, CornerRadius::same(9), Color32::from_rgb(19, 19, 23));
             }
             let mut x = rect.left() + 8.0;
             if numbered {
@@ -806,7 +1027,10 @@ impl App {
 
     fn page_home(&self, ui: &mut Ui) {
         self.ensure_home();
+        let ambient = self.now_accent().unwrap_or(Color32::from_rgb(90, 35, 110));
         self.scroll(ui, "home", |ui| {
+            let slot = ui.painter().add(egui::Shape::Noop);
+            let top_y = ui.cursor().top();
             ui.horizontal(|ui| {
                 self.page_title(ui, "Home");
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -815,6 +1039,11 @@ impl App {
                     }
                 });
             });
+            let hdr_rect = Rect::from_min_max(
+                Pos2::new(ui.max_rect().left() - 24.0, top_y - 60.0),
+                Pos2::new(ui.max_rect().right() + 24.0, top_y + 150.0),
+            );
+            ui.painter().set(slot, vgradient_shape(hdr_rect, mix(ambient, BG, 0.72), BG));
             if !self.lib.recent.is_empty() {
                 let recent = Shelf { title: "Recently played".into(), subtitle: String::new(), items: self.lib.recent.iter().take(12).cloned().collect() };
                 self.shelf_cards_for_songs(ui, &recent, "recent");
@@ -857,10 +1086,12 @@ impl App {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 16.0;
+                    ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing.x = 18.0;
                     for it in &shelf.items {
                         self.card(ui, it, 150.0);
                     }
+                    ui.add_space(4.0);
                 });
             });
     }
@@ -872,30 +1103,110 @@ impl App {
             let state = self.cats.borrow().clone();
             match state {
                 Some(Load::Ready(cats)) => {
-                    ui.label(RichText::new("Moods & genres").size(22.0).strong());
-                    ui.add_space(8.0);
+                    // Group categories by section while preserving API order.
+                    let mut sections: Vec<(String, Vec<&ytm::Category>)> = Vec::new();
+                    for c in cats.iter() {
+                        if let Some((_, list)) = sections.iter_mut().find(|(s, _)| s == &c.section) {
+                            list.push(c);
+                        } else {
+                            sections.push((c.section.clone(), vec![c]));
+                        }
+                    }
+
                     let w = ui.available_width();
-                    let cols = ((w + 12.0) / 232.0).floor().max(1.0) as usize;
-                    let tile_w = (w - 12.0 * (cols as f32 - 1.0)) / cols as f32;
-                    for row in cats.chunks(cols) {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 12.0;
-                            for c in row {
-                                let (r, resp) = ui.allocate_exact_size(vec2(tile_w, 64.0), Sense::click());
-                                let col = c.color.map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)).unwrap_or(ACCENT);
-                                let bg = mix(ELEV, col, if resp.hovered() { 0.28 } else { 0.18 });
-                                ui.painter().rect_filled(r, CornerRadius::same(10), bg);
-                                ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(5.0, r.height())), CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, col);
-                                let t = self.elide(ui, &c.title, FontId::proportional(15.0), tile_w - 28.0);
-                                ui.painter().text(r.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, t, FontId::proportional(15.0), TEXT);
-                                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                    self.push(Act::Open(
-                                        Route::Category { id: c.browse_id.clone(), params: c.params.clone(), title: c.title.clone() },
-                                        None,
-                                    ));
+                    let gap = 16.0;
+                    let cols = ((w + gap) / 250.0).floor().clamp(1.0, 4.0) as usize;
+                    let tile_w = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+                    let tile_h = 124.0;
+
+                    for (sec_idx, (sec_name, list)) in sections.iter().enumerate() {
+                        if sec_idx > 0 {
+                            ui.add_space(22.0);
+                        }
+                        ui.label(RichText::new(sec_name).size(22.0).strong());
+                        ui.add_space(10.0);
+
+                        for row in list.chunks(cols) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for c in row {
+                                    let (r, resp) = ui.allocate_exact_size(vec2(tile_w, tile_h), Sense::click());
+                                    if !ui.is_rect_visible(r) {
+                                        continue;
+                                    }
+
+                                    let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+                                    let col = c.color.map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)).unwrap_or(ACCENT);
+
+                                    // Sync real category shelves & artwork in the background.
+                                    let key = self.ensure_category_shelves(&c.browse_id, &c.params);
+                                    let thumb_url = self
+                                        .cat_shelves
+                                        .borrow()
+                                        .get(&key)
+                                        .and_then(|st| match st {
+                                            Load::Ready(shelves) => shelves
+                                                .iter()
+                                                .flat_map(|s| &s.items)
+                                                .find_map(|it| it.thumb.as_deref())
+                                                .map(|u| ytm::parse::resize_thumb(u, 544)),
+                                            _ => None,
+                                        });
+                                    let tex = thumb_url.as_deref().and_then(|u| self.imgs.get(u)).map(|(t, _)| t);
+
+                                    if ht > 0.01 {
+                                        paint_shadow(ui.painter(), r, 12, 6.0 * ht, with_alpha(col, (ht * 85.0) as u8));
+                                    } else {
+                                        paint_shadow(ui.painter(), r, 12, 3.0, Color32::from_black_alpha(70));
+                                    }
+
+                                    let cp = ui.painter().with_clip_rect(r);
+                                    let bg_left = mix(ELEV, col, 0.34 + ht * 0.14);
+                                    let bg_right = mix(SIDEBAR, col, 0.14 + ht * 0.08);
+                                    hgradient(&cp, r, bg_left, bg_right);
+
+                                    if let Some(tex) = tex {
+                                        let duotone = mix(Color32::WHITE, col, 0.35);
+                                        paint_art_cover(&cp, r, &tex, 12, duotone, ht * 0.06);
+                                        // Color wash + bottom scrim for crisp title legibility
+                                        hgradient(&cp, r, with_alpha(col, 115), with_alpha(col, 35));
+                                        let scrim = Rect::from_min_max(Pos2::new(r.left(), r.top() + r.height() * 0.32), r.max);
+                                        vgradient(&cp, scrim, Color32::TRANSPARENT, Color32::from_black_alpha(195));
+                                    } else {
+                                        cp.circle_filled(r.right_center() + vec2(-18.0, 12.0), 48.0, with_alpha(col, (28.0 + ht * 24.0) as u8));
+                                    }
+
+                                    // Left accent stripe
+                                    cp.rect_filled(
+                                        Rect::from_min_size(r.min, vec2(5.5, r.height())),
+                                        CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 },
+                                        col,
+                                    );
+
+                                    // Outer border
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        CornerRadius::same(12),
+                                        Stroke::new(1.0_f32, mix(BORDER, with_alpha(col, 165), ht)),
+                                        egui::StrokeKind::Inside,
+                                    );
+
+                                    // Bottom-left title with subtle shadow
+                                    let t = self.elide(ui, &c.title, FontId::proportional(16.0), tile_w - 30.0);
+                                    let tpos = r.left_bottom() + vec2(16.0, -13.0);
+                                    ui.painter().text(tpos + vec2(0.0, 1.0), Align2::LEFT_BOTTOM, &t, FontId::proportional(16.0), Color32::from_black_alpha(160));
+                                    ui.painter().text(tpos, Align2::LEFT_BOTTOM, t, FontId::proportional(16.0), Color32::WHITE);
+
+                                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                        self.push(Act::Open(
+                                            Route::Category { id: c.browse_id.clone(), params: c.params.clone(), title: c.title.clone() },
+                                            None,
+                                        ));
+                                    }
                                 }
-                            }
-                        });
+                            });
+                            ui.add_space(gap - 8.0);
+                        }
                     }
                 }
                 Some(Load::Failed(e)) => {
@@ -984,17 +1295,27 @@ impl App {
         ui.add_space(10.0);
         ui.label(RichText::new("Top result").size(22.0).strong());
         ui.add_space(6.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 132.0), Sense::click());
-        ui.painter().rect_filled(rect, CornerRadius::same(12), if resp.hovered() { HOVER } else { ELEV });
-        let art = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(104.0, 104.0));
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 134.0), Sense::click());
+        let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+        paint_shadow(ui.painter(), rect, 14, 5.0 + ht * 3.0, Color32::from_black_alpha(110));
+        ui.painter().rect_filled(rect, CornerRadius::same(14), mix(ELEV, HOVER, ht * 0.75));
+        ui.painter().rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0_f32, mix(BORDER, BORDER_STRONG, ht)), egui::StrokeKind::Inside);
+        let art = Rect::from_min_size(rect.min + vec2(15.0, 15.0), vec2(104.0, 104.0));
         let r = if top.kind == Kind::Artist { 52 } else { 10 };
+        paint_shadow(ui.painter(), art, r, 4.0, Color32::from_black_alpha(95));
         self.paint_art_at(ui, art, top.thumb.as_deref(), r);
         let x = art.right() + 18.0;
-        let w = rect.right() - x - 12.0;
+        let w = rect.right() - x - 64.0;
         let t = self.elide(ui, &top.title, FontId::proportional(24.0), w);
-        ui.painter().text(Pos2::new(x, rect.top() + 36.0), Align2::LEFT_CENTER, t, FontId::proportional(24.0), TEXT);
+        ui.painter().text(Pos2::new(x, rect.top() + 42.0), Align2::LEFT_CENTER, t, FontId::proportional(24.0), TEXT);
         let s = self.elide(ui, &top.subtitle, FontId::proportional(13.5), w);
-        ui.painter().text(Pos2::new(x, rect.top() + 64.0), Align2::LEFT_CENTER, s, FontId::proportional(13.5), MUTED);
+        ui.painter().text(Pos2::new(x, rect.top() + 72.0), Align2::LEFT_CENTER, s, FontId::proportional(13.5), MUTED);
+        if top.kind != Kind::Artist && ht > 0.02 {
+            let c = rect.right_bottom() - vec2(32.0, 32.0 - (1.0 - ht) * 6.0);
+            ui.painter().circle_filled(c, 21.0, with_alpha(ACCENT, (ht * 80.0) as u8));
+            ui.painter().circle_filled(c, 18.0, with_alpha(ACCENT, (ht * 255.0) as u8));
+            icon_play(ui.painter(), c, 7.5, Color32::from_white_alpha((ht * 255.0) as u8));
+        }
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.open_item(top);
         }
@@ -1043,16 +1364,23 @@ impl App {
         ui.horizontal_top(|ui| {
             let size = 220.0;
             let radius = if kind == Kind::Artist { 110 } else { 12 };
-            avg = self.art(ui, thumb.as_deref(), size, radius).1;
-            ui.add_space(14.0);
+            let (art_r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+            paint_shadow(ui.painter(), art_r, radius, 10.0, Color32::from_black_alpha(150));
+            avg = self.paint_art_at(ui, art_r, thumb.as_deref(), radius);
+            ui.add_space(18.0);
             ui.vertical(|ui| {
-                ui.add_space(26.0);
+                ui.add_space(22.0);
                 let kind_label = match kind {
                     Kind::Album => "ALBUM",
                     Kind::Artist => "ARTIST",
                     _ => "PLAYLIST",
                 };
-                ui.label(RichText::new(kind_label).size(12.0).color(MUTED));
+                let badge_w = ui.ctx().fonts(|f| f.layout_no_wrap(kind_label.to_string(), FontId::proportional(11.0), TEXT).size().x) + 16.0;
+                let (br, _) = ui.allocate_exact_size(vec2(badge_w, 20.0), Sense::hover());
+                ui.painter().rect_filled(br, CornerRadius::same(10), Color32::from_white_alpha(20));
+                ui.painter().rect_stroke(br, CornerRadius::same(10), Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
+                ui.painter().text(br.center(), Align2::CENTER_CENTER, kind_label, FontId::proportional(10.5), TEXT);
+                ui.add_space(4.0);
                 ui.add(egui::Label::new(RichText::new(&title).size(36.0).strong()).wrap());
                 if kind == Kind::Album {
                     ui.horizontal(|ui| {
@@ -1233,8 +1561,8 @@ impl App {
                 if resp.hovered() {
                     let c = xr.center();
                     let col = if xresp.hovered() { TEXT } else { MUTED };
-                    ui.painter().line_segment([c + vec2(-4.5, -4.5), c + vec2(4.5, 4.5)], Stroke::new(1.6, col));
-                    ui.painter().line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], Stroke::new(1.6, col));
+                    ui.painter().line_segment([c + vec2(-4.5, -4.5), c + vec2(4.5, 4.5)], Stroke::new(1.6_f32, col));
+                    ui.painter().line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], Stroke::new(1.6_f32, col));
                 }
                 if xresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::RemoveFromQueue(i));
@@ -1246,18 +1574,46 @@ impl App {
         });
     }
 
+    fn settings_card(&self, ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+        egui::Frame::new()
+            .fill(SIDEBAR)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(title).size(18.0).strong());
+                ui.add_space(6.0);
+                body(ui);
+            });
+        ui.add_space(10.0);
+    }
+
+    fn keycap(&self, ui: &mut Ui, keys: &str, desc: &str) {
+        ui.horizontal(|ui| {
+            let font = FontId::monospace(12.0);
+            let w = ui.ctx().fonts(|f| f.layout_no_wrap(keys.to_string(), font.clone(), TEXT).size().x) + 16.0;
+            let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(6), ELEV);
+            ui.painter().rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0_f32, BORDER_STRONG), egui::StrokeKind::Inside);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, keys, font, TEXT);
+            ui.add_space(4.0);
+            ui.label(RichText::new(desc).color(MUTED));
+        });
+    }
+
     fn page_settings(&self, ui: &mut Ui) {
         self.scroll(ui, "settings", |ui| {
             self.page_title(ui, "Settings");
-            self.heading(ui, "Playback");
-            ui.label(RichText::new(format!(
-                "Audio: AAC from YouTube Music (≈128–130 kbps), decoded natively and sent to your default output device ({} Hz).",
-                self.player.device_rate()
-            )).color(MUTED));
-            ui.label(RichText::new("The next track is downloaded in the background while the current one plays.").color(MUTED));
-            ui.add_space(10.0);
-            self.heading(ui, "Account");
-            match &self.auth {
+            self.settings_card(ui, "Playback", |ui| {
+                ui.label(RichText::new(format!(
+                    "Audio: AAC from YouTube Music (≈128–130 kbps), decoded natively and sent to your default output device ({} Hz).",
+                    self.player.device_rate()
+                )).color(MUTED));
+                ui.label(RichText::new("The next track is downloaded in the background while the current one plays.").color(MUTED));
+            });
+
+            self.settings_card(ui, "Account", |ui| match &self.auth {
                 crate::AuthState::SignedIn(a) => {
                     ui.label(RichText::new(format!("Signed in as {}", a.name)).strong());
                     ui.label(RichText::new("Your session is stored encrypted (Windows DPAPI) on this PC and is sent only to youtube.com.").color(MUTED));
@@ -1283,52 +1639,97 @@ impl App {
                         self.push(Act::SignIn);
                     }
                 }
-            }
-            ui.add_space(10.0);
-            self.heading(ui, "Web player");
-            ui.label(RichText::new("When YouTube refuses to give this app a track's audio (its bot check), the track plays through YouTube Music's own page in a hidden window, using your signed-in account. Free accounts may hear ads there.").color(MUTED));
-            ui.add_space(6.0);
-            let (label, want) = if self.web_show { ("Hide web player window", false) } else { ("Show web player window (troubleshooting)", true) };
-            if self.pill(ui, label, false).clicked() {
-                self.push(Act::WebWindow(want));
-            }
-            ui.add_space(10.0);
-            self.heading(ui, "Your data");
-            ui.label(RichText::new(format!("Likes, saved items, history and settings are stored on this PC in {}", crate::library::data_dir().display())).color(MUTED));
-            ui.add_space(6.0);
-            ui.label(RichText::new(format!("{} liked · {} saved · {} in history", self.lib.liked.len(), self.lib.saved.len(), self.lib.recent.len())).color(MUTED));
-            ui.add_space(6.0);
-            if self.pill(ui, "Clear history", false).clicked() {
-                self.push(Act::ClearHistory);
-            }
-            ui.add_space(14.0);
-            self.heading(ui, "About");
-            ui.label(RichText::new("Spot-Rust for Windows · a Rust port inspired by BitChord by kushagrasinghx (GPL-3.0). Not affiliated with YouTube or Google.").color(MUTED));
-            ui.add_space(14.0);
-            self.heading(ui, "Keyboard");
-            ui.label(RichText::new("Space — play/pause   ·   ←/→ — seek 5 s   ·   Ctrl+←/→ — previous/next   ·   ↑/↓ — volume   ·   Ctrl+K or / — search").color(MUTED));
+            });
+
+            self.settings_card(ui, "Web player", |ui| {
+                ui.label(RichText::new("When YouTube refuses to give this app a track's audio (its bot check), the track plays through YouTube Music's own page in a hidden window, using your signed-in account. Free accounts may hear ads there.").color(MUTED));
+                ui.add_space(6.0);
+                let (label, want) = if self.web_show { ("Hide web player window", false) } else { ("Show web player window (troubleshooting)", true) };
+                if self.pill(ui, label, false).clicked() {
+                    self.push(Act::WebWindow(want));
+                }
+            });
+
+            self.settings_card(ui, "Your data", |ui| {
+                ui.label(RichText::new(format!("Likes, saved items, history and settings are stored on this PC in {}", crate::library::data_dir().display())).color(MUTED));
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("{} liked · {} saved · {} in history", self.lib.liked.len(), self.lib.saved.len(), self.lib.recent.len())).color(MUTED));
+                ui.add_space(6.0);
+                if self.pill(ui, "Clear history", false).clicked() {
+                    self.push(Act::ClearHistory);
+                }
+            });
+
+            self.settings_card(ui, "Keyboard shortcuts", |ui| {
+                self.keycap(ui, "Space", "Play / pause");
+                self.keycap(ui, "← / →", "Seek 5 seconds");
+                self.keycap(ui, "Ctrl + ← / →", "Previous / next track");
+                self.keycap(ui, "↑ / ↓", "Volume up / down");
+                self.keycap(ui, "Ctrl + K  or  /", "Focus search");
+            });
+
+            self.settings_card(ui, "About", |ui| {
+                ui.label(RichText::new("Spot-Rust for Windows · a Rust port inspired by BitChord by kushagrasinghx (GPL-3.0). Not affiliated with YouTube or Google.").color(MUTED));
+            });
         });
     }
 
     // ───────────────────────────── lyrics ─────────────────────────────
 
     fn lyrics_panel(&self, ctx: &egui::Context) {
+        let now_col = self.now_accent();
         egui::SidePanel::right("lyrics")
-            .exact_width(380.0)
+            .exact_width(386.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(Color32::from_rgb(24, 24, 27)).inner_margin(Margin::symmetric(20, 14)))
+            .frame(
+                egui::Frame::new()
+                    .fill(SIDEBAR)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(20, 14)),
+            )
             .show(ctx, |ui| {
+                let outer = ui.clip_rect();
+                if let Some(c) = now_col {
+                    let top_r = Rect::from_min_size(outer.min, vec2(outer.width(), 160.0));
+                    vgradient(ui.painter(), top_r, mix(SIDEBAR, c, 0.22), SIDEBAR);
+                }
                 let Some(now) = &self.now else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Lyrics").size(18.0).strong());
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            let (cr, cresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                            if cresp.hovered() {
+                                ui.painter().circle_filled(cr.center(), 13.0, ELEV);
+                            }
+                            icon_close(ui.painter(), cr.center(), 4.5, MUTED);
+                            if cresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                self.push(Act::ToggleLyrics);
+                            }
+                        });
+                    });
+                    ui.add_space(12.0);
                     ui.label(RichText::new("Play something to see lyrics.").color(MUTED));
                     return;
                 };
                 ui.horizontal(|ui| {
-                    self.art(ui, now.thumb.as_deref(), 52.0, 8);
+                    let (art_r, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+                    paint_shadow(ui.painter(), art_r, 8, 4.0, Color32::from_black_alpha(110));
+                    self.paint_art_at(ui, art_r, now.thumb.as_deref(), 8);
                     ui.vertical(|ui| {
-                        let t = self.elide(ui, &now.title, FontId::proportional(16.0), 270.0);
+                        let t = self.elide(ui, &now.title, FontId::proportional(16.0), 235.0);
                         ui.label(RichText::new(t).size(16.0).strong());
-                        let a = self.elide(ui, &now.artist_line(), FontId::proportional(13.0), 270.0);
+                        let a = self.elide(ui, &now.artist_line(), FontId::proportional(13.0), 235.0);
                         ui.label(RichText::new(a).size(13.0).color(MUTED));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let (cr, cresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        if cresp.hovered() {
+                            ui.painter().circle_filled(cr.center(), 13.0, ELEV);
+                        }
+                        icon_close(ui.painter(), cr.center(), 4.5, if cresp.hovered() { TEXT } else { MUTED });
+                        if cresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            self.push(Act::ToggleLyrics);
+                        }
                     });
                 });
                 ui.add_space(8.0);
@@ -1367,14 +1768,26 @@ impl App {
             for (i, (t, text)) in l.synced.iter().enumerate() {
                 let is_cur = Some(i) == cur;
                 let (size, color) = if is_cur {
-                    (26.0, Color32::WHITE)
+                    (25.0, Color32::WHITE)
                 } else if cur.map(|c| i < c).unwrap_or(false) {
-                    (22.0, Color32::from_rgb(110, 110, 118))
+                    (21.0, Color32::from_rgb(108, 108, 118))
                 } else {
-                    (22.0, Color32::from_rgb(140, 140, 148))
+                    (21.0, Color32::from_rgb(142, 142, 152))
                 };
                 let shown = if text.is_empty() { "♪" } else { text.as_str() };
-                let resp = ui.add(egui::Label::new(RichText::new(shown).size(size).color(color).strong()).wrap().sense(Sense::click()));
+                let resp = if is_cur {
+                    egui::Frame::new()
+                        .fill(with_alpha(ACCENT, 26))
+                        .stroke(Stroke::new(1.0_f32, with_alpha(ACCENT, 70)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(shown).size(size).color(color).strong()).wrap().sense(Sense::click()))
+                        })
+                        .inner
+                } else {
+                    ui.add(egui::Label::new(RichText::new(shown).size(size).color(color).strong()).wrap().sense(Sense::click()))
+                };
                 let rect = resp.rect;
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Seek(*t));
@@ -1387,6 +1800,373 @@ impl App {
             ui.add_space(200.0);
         });
         self.last_lyric.set(key);
+    }
+
+    // ───────────────────────────── full-screen now playing ─────────────────────────────
+
+    fn now_playing_view(&self, ctx: &egui::Context) {
+        let Some(now) = self.now.clone() else { return };
+        let base_col = self.now_accent().unwrap_or(Color32::from_rgb(95, 58, 34));
+        let tl = mix(Color32::from_rgb(16, 14, 16), base_col, 0.44);
+        let tr = mix(Color32::from_rgb(14, 14, 18), base_col, 0.28);
+        let br = mix(Color32::from_rgb(18, 16, 16), base_col, 0.36);
+        let bl = mix(Color32::from_rgb(12, 12, 14), base_col, 0.22);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(0)))
+            .show(ctx, |ui| {
+                let full = ui.max_rect();
+                quad_gradient(ui.painter(), full, tl, tr, br, bl);
+
+                // Top bar: close (left) & fullscreen (right)
+                let top_h = 48.0;
+                let top_rect = Rect::from_min_size(full.min, vec2(full.width(), top_h));
+                ui.scope_builder(UiBuilder::new().max_rect(top_rect), |ui| {
+                    egui::Frame::new().inner_margin(Margin::symmetric(20, 12)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (cr, cresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                            if cresp.hovered() {
+                                ui.painter().circle_filled(cr.center(), 14.0, Color32::from_white_alpha(26));
+                            }
+                            icon_close(ui.painter(), cr.center(), 5.0, Color32::from_white_alpha(200));
+                            if cresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                self.push(Act::ToggleNowPlaying);
+                            }
+
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                let is_fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                                let (fr, fresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                                if fresp.hovered() {
+                                    ui.painter().circle_filled(fr.center(), 14.0, Color32::from_white_alpha(26));
+                                }
+                                icon_expand(ui.painter(), fr.center(), 6.0, Color32::from_white_alpha(200), is_fs);
+                                if fresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fs));
+                                }
+                            });
+                        });
+                    });
+                });
+
+                // Bottom bar: lyrics toggle (left), queue + volume (right)
+                let bot_h = 52.0;
+                let bot_rect = Rect::from_min_size(Pos2::new(full.left(), full.bottom() - bot_h), vec2(full.width(), bot_h));
+                ui.scope_builder(UiBuilder::new().max_rect(bot_rect), |ui| {
+                    egui::Frame::new().inner_margin(Margin::symmetric(22, 10)).show(ui, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            let lyr_on = self.show_lyrics.get();
+                            let (lr, lresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                            if lyr_on {
+                                ui.painter().rect_filled(lr, CornerRadius::same(8), Color32::from_white_alpha(38));
+                            } else if lresp.hovered() {
+                                ui.painter().rect_filled(lr, CornerRadius::same(8), Color32::from_white_alpha(20));
+                            }
+                            icon_lyrics_bubble(ui.painter(), lr.center(), 7.0, if lyr_on { Color32::WHITE } else { Color32::from_white_alpha(180) });
+                            if lresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                self.push(Act::ToggleLyrics);
+                            }
+
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                let mut vol = self.player.volume().min(1.0);
+                                let (vr, vresp) = ui.allocate_exact_size(vec2(86.0, 20.0), Sense::click_and_drag());
+                                if let Some(p) = vresp.interact_pointer_pos() {
+                                    vol = ((p.x - vr.left()) / vr.width()).clamp(0.0, 1.0);
+                                    self.push(Act::Volume(vol));
+                                }
+                                self.slider_paint(ui, vr, vol as f64, vresp.hovered() || vresp.dragged(), vresp.id);
+                                let (ir, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                                icon_volume(ui.painter(), ir.center(), 6.8, Color32::from_white_alpha(185), vol);
+                                ui.add_space(10.0);
+
+                                let (qr, qresp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                                if qresp.hovered() {
+                                    ui.painter().rect_filled(qr, CornerRadius::same(8), Color32::from_white_alpha(20));
+                                }
+                                icon_queue(ui.painter(), qr.center(), 6.5, Color32::from_white_alpha(185));
+                                if qresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    self.push(Act::ToggleNowPlaying);
+                                    self.push(Act::Open(Route::Queue, None));
+                                }
+                            });
+                        });
+                    });
+                });
+
+                // Main content area
+                let body = Rect::from_min_max(Pos2::new(full.left(), full.top() + top_h), Pos2::new(full.right(), full.bottom() - bot_h));
+                let show_lyr = self.show_lyrics.get();
+                if show_lyr && body.width() >= 760.0 {
+                    let pad_x = (body.width() * 0.06).clamp(28.0, 80.0);
+                    let left_w = ((body.width() - pad_x * 2.0) * 0.42).clamp(300.0, 440.0);
+                    let art_size = (body.height() - 180.0).min(left_w).clamp(220.0, 380.0);
+
+                    let left_rect = Rect::from_min_size(Pos2::new(body.left() + pad_x, body.top()), vec2(left_w, body.height()));
+                    ui.scope_builder(UiBuilder::new().max_rect(left_rect), |ui| {
+                        let block_h = art_size + 165.0;
+                        let top_pad = ((body.height() - block_h) * 0.48).max(8.0);
+                        ui.add_space(top_pad);
+                        self.now_playing_player(ui, &now, art_size, art_size);
+                    });
+
+                    let right_left = body.left() + pad_x + left_w + 48.0;
+                    let right_rect = Rect::from_min_max(Pos2::new(right_left, body.top()), Pos2::new(body.right() - pad_x, body.bottom()));
+                    ui.scope_builder(UiBuilder::new().max_rect(right_rect), |ui| {
+                        self.now_playing_lyrics(ui, &now);
+                    });
+                } else {
+                    let art_size = (body.height() - 185.0).min(body.width() - 64.0).clamp(220.0, 400.0);
+                    let col_w = art_size.max(320.0);
+                    let center_rect = Rect::from_min_size(Pos2::new(body.center().x - col_w / 2.0, body.top()), vec2(col_w, body.height()));
+                    ui.scope_builder(UiBuilder::new().max_rect(center_rect), |ui| {
+                        let block_h = art_size + 165.0;
+                        let top_pad = ((body.height() - block_h) * 0.46).max(8.0);
+                        ui.add_space(top_pad);
+                        self.now_playing_player(ui, &now, art_size, col_w);
+                    });
+                }
+            });
+    }
+
+    fn now_playing_player(&self, ui: &mut Ui, now: &Item, art_size: f32, col_w: f32) {
+        ui.vertical(|ui| {
+            // Cover art centered in col_w
+            ui.horizontal(|ui| {
+                let side = ((col_w - art_size) / 2.0).max(0.0);
+                if side > 0.0 {
+                    ui.add_space(side);
+                }
+                let (art_r, _) = ui.allocate_exact_size(vec2(art_size, art_size), Sense::hover());
+                paint_shadow(ui.painter(), art_r, 14, 16.0, Color32::from_black_alpha(175));
+                self.paint_art_at(ui, art_r, now.thumb.as_deref(), 14);
+            });
+            ui.add_space(18.0);
+
+            // Title / Artist + Heart / More
+            ui.allocate_ui_with_layout(vec2(col_w, 48.0), egui::Layout::left_to_right(Align::Center), |ui| {
+                let btns_w = 76.0;
+                let text_w = (col_w - btns_w - 8.0).max(120.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let t = self.elide(ui, &now.title, FontId::proportional(19.0), text_w);
+                    ui.label(RichText::new(t).size(19.0).strong().color(Color32::WHITE));
+                    let sub_raw = match &now.album {
+                        Some(al) if !al.is_empty() => format!("{} — {}", now.artist_line(), al),
+                        _ => now.artist_line(),
+                    };
+                    let s = self.elide(ui, &sub_raw, FontId::proportional(14.0), text_w);
+                    ui.label(RichText::new(s).size(14.0).color(Color32::from_white_alpha(175)));
+                });
+
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    // More menu (...)
+                    let (mr, mresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                    let mresp = mresp.on_hover_cursor(CursorIcon::PointingHand);
+                    ui.painter().circle_filled(mr.center(), 16.0, Color32::from_white_alpha(if mresp.hovered() { 45 } else { 24 }));
+                    icon_more(ui.painter(), mr.center(), 7.0, Color32::WHITE);
+                    self.item_menu(&mresp, now);
+
+                    ui.add_space(6.0);
+
+                    // Heart / Like
+                    let liked = self.lib.is_liked(&now.id);
+                    let (hr, hresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                    ui.painter().circle_filled(hr.center(), 16.0, Color32::from_white_alpha(if hresp.hovered() { 45 } else { 24 }));
+                    icon_heart(ui.painter(), hr.center(), 6.2, if liked { ACCENT_HI } else { Color32::WHITE }, liked);
+                    if hresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        self.push(Act::ToggleLike(now.clone()));
+                    }
+                });
+            });
+
+            ui.add_space(10.0);
+
+            // Seek bar
+            let dur = self.p_dur().max(now.duration.unwrap_or(0) as f64);
+            let pos = self.seek_drag.get().unwrap_or_else(|| self.p_pos()).min(dur.max(0.0));
+            let (sr, sresp) = ui.allocate_exact_size(vec2(col_w, 18.0), Sense::click_and_drag());
+            let hot = sresp.hovered() || sresp.dragged();
+            if dur > 0.0 {
+                if let Some(p) = sresp.interact_pointer_pos() {
+                    let f = ((p.x - sr.left()) / sr.width()).clamp(0.0, 1.0) as f64;
+                    if sresp.dragged() || sresp.drag_started() {
+                        self.seek_drag.set(Some(f * dur));
+                    }
+                    if sresp.clicked() {
+                        self.push(Act::Seek(f * dur));
+                    }
+                }
+                if sresp.drag_stopped() {
+                    if let Some(t) = self.seek_drag.take() {
+                        self.push(Act::Seek(t));
+                    }
+                }
+                if hot {
+                    if let Some(hp) = sresp.hover_pos() {
+                        let hf = ((hp.x - sr.left()) / sr.width()).clamp(0.0, 1.0) as f64;
+                        let preview = fmt_time(hf * dur);
+                        let tip_pos = Pos2::new(hp.x.clamp(sr.left() + 18.0, sr.right() - 18.0), sr.top() - 12.0);
+                        let tip_r = Rect::from_center_size(tip_pos, vec2(42.0, 18.0));
+                        ui.painter().rect_filled(tip_r, CornerRadius::same(5), Color32::from_black_alpha(180));
+                        ui.painter().text(tip_r.center(), Align2::CENTER_CENTER, preview, FontId::proportional(10.5), Color32::WHITE);
+                    }
+                }
+            }
+            // Custom crisp white-on-translucent seek bar
+            let ht = ui.ctx().animate_bool_responsive(sresp.id, hot);
+            let y = sr.center().y;
+            let hh = 2.0 + ht * 1.2;
+            let track = Rect::from_min_max(Pos2::new(sr.left(), y - hh), Pos2::new(sr.right(), y + hh));
+            ui.painter().rect_filled(track, CornerRadius::same(3), Color32::from_white_alpha(55));
+            let frac = if dur > 0.0 { (pos / dur).clamp(0.0, 1.0) } else { 0.0 };
+            let x = sr.left() + sr.width() * frac as f32;
+            ui.painter().rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.max.y)), CornerRadius::same(3), Color32::from_white_alpha(230));
+            if ht > 0.02 {
+                ui.painter().circle_filled(Pos2::new(x, y), 6.0 * ht, Color32::WHITE);
+            }
+
+            // Elapsed / -Remaining timestamps
+            ui.allocate_ui_with_layout(vec2(col_w, 16.0), egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new(fmt_time(pos)).size(11.5).color(Color32::from_white_alpha(165)));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let rem = (dur - pos).max(0.0);
+                    ui.label(RichText::new(format!("-{}", fmt_time(rem))).size(11.5).color(Color32::from_white_alpha(165)));
+                });
+            });
+
+            ui.add_space(12.0);
+
+            // Transport controls
+            let playing = self.play_state() == PlayState::Playing;
+            ui.allocate_ui_with_layout(vec2(col_w, 44.0), egui::Layout::left_to_right(Align::Center), |ui| {
+                let gap = 18.0;
+                let total = 5.0 * 40.0 + 4.0 * gap;
+                ui.add_space(((col_w - total) / 2.0).max(0.0));
+                ui.spacing_mut().item_spacing.x = gap;
+
+                // Shuffle
+                let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().circle_filled(r.center(), 18.0, Color32::from_white_alpha(24));
+                }
+                icon_shuffle(ui.painter(), r.center(), 8.5, if self.lib.shuffle { Color32::WHITE } else { Color32::from_white_alpha(165) });
+                if self.lib.shuffle {
+                    ui.painter().circle_filled(r.center() + vec2(0.0, 15.0), 2.0, Color32::WHITE);
+                }
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.push(Act::ToggleShuffle);
+                }
+
+                // Prev
+                let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().circle_filled(r.center(), 18.0, Color32::from_white_alpha(24));
+                }
+                icon_prev(ui.painter(), r.center(), 10.5, Color32::WHITE);
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.push(Act::Prev);
+                }
+
+                // Play / Pause
+                let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().circle_filled(r.center(), 20.0, Color32::from_white_alpha(30));
+                }
+                if self.loading {
+                    egui::Spinner::new().color(Color32::WHITE).paint_at(ui, Rect::from_center_size(r.center(), vec2(22.0, 22.0)));
+                } else if playing {
+                    icon_pause(ui.painter(), r.center(), 10.5, Color32::WHITE);
+                } else {
+                    icon_play(ui.painter(), r.center(), 11.5, Color32::WHITE);
+                }
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.push(Act::Toggle);
+                }
+
+                // Next
+                let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().circle_filled(r.center(), 18.0, Color32::from_white_alpha(24));
+                }
+                icon_next(ui.painter(), r.center(), 10.5, Color32::WHITE);
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.push(Act::Next);
+                }
+
+                // Repeat
+                let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().circle_filled(r.center(), 18.0, Color32::from_white_alpha(24));
+                }
+                icon_repeat(ui.painter(), r.center(), 8.5, if self.lib.repeat > 0 { Color32::WHITE } else { Color32::from_white_alpha(165) }, self.lib.repeat == 2);
+                if self.lib.repeat > 0 {
+                    ui.painter().circle_filled(r.center() + vec2(0.0, 15.0), 2.0, Color32::WHITE);
+                }
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.push(Act::CycleRepeat);
+                }
+            });
+        });
+    }
+
+    fn now_playing_lyrics(&self, ui: &mut Ui, now: &Item) {
+        match &self.lyrics {
+            Some((id, Load::Ready(Some(l)))) if *id == now.id => {
+                let pos = self.p_pos();
+                if l.synced.is_empty() {
+                    egui::ScrollArea::vertical().id_salt("np-lyr-plain").auto_shrink([false, false]).show(ui, |ui| {
+                        ui.add_space(36.0);
+                        ui.add(egui::Label::new(RichText::new(&l.plain).size(24.0).strong().color(Color32::from_white_alpha(230))).wrap());
+                        ui.add_space(16.0);
+                        ui.label(RichText::new(format!("Lyrics: {} (not time-synced)", l.source)).size(12.0).color(Color32::from_white_alpha(130)));
+                        ui.add_space(80.0);
+                    });
+                    return;
+                }
+                let cur = l.line_at(pos);
+                let key = (cur.map(|c| c as i64).unwrap_or(-1), self.load_gen);
+                let changed = self.last_lyric.get() != key;
+                egui::ScrollArea::vertical().id_salt("np-lyr-sync").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add_space(ui.available_height() * 0.28);
+                    for (i, (t, text)) in l.synced.iter().enumerate() {
+                        let is_cur = Some(i) == cur;
+                        let (size, color) = if is_cur {
+                            (30.0, Color32::WHITE)
+                        } else if cur.map(|c| i < c).unwrap_or(false) {
+                            (26.0, Color32::from_white_alpha(75))
+                        } else {
+                            (26.0, Color32::from_white_alpha(105))
+                        };
+                        let shown = if text.is_empty() { "♪" } else { text.as_str() };
+                        let resp = ui.add(egui::Label::new(RichText::new(shown).size(size).color(color).strong()).wrap().sense(Sense::click()));
+                        let rect = resp.rect;
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            self.push(Act::Seek(*t));
+                        }
+                        if is_cur && changed {
+                            ui.scroll_to_rect(rect, Some(Align::Center));
+                        }
+                        ui.add_space(14.0);
+                    }
+                    ui.add_space(240.0);
+                });
+                self.last_lyric.set(key);
+            }
+            Some((id, Load::Ready(None))) if *id == now.id => {
+                ui.add_space(80.0);
+                ui.label(RichText::new("No lyrics found for this song.").size(18.0).color(Color32::from_white_alpha(150)));
+            }
+            Some((id, Load::Failed(e))) if *id == now.id => {
+                ui.add_space(80.0);
+                ui.label(RichText::new(format!("Couldn't load lyrics: {e}")).size(16.0).color(Color32::from_white_alpha(150)));
+            }
+            _ => {
+                ui.add_space(80.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().color(Color32::WHITE));
+                    ui.label(RichText::new("Finding lyrics…").size(16.0).color(Color32::from_white_alpha(165)));
+                });
+            }
+        }
     }
 }
 
