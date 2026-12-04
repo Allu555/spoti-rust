@@ -146,6 +146,28 @@ impl Client {
         }
     }
 
+    /// Diagnostic: ask the *web* player endpoint as the signed-in user and summarise the answer
+    /// (status, and how many audio formats carry a plain URL vs a signature cipher).
+    pub fn probe_web_player(&self, video_id: &str) -> Result<String> {
+        let body = json!({
+            "context": {"client": {"clientName":"WEB_REMIX","clientVersion":WEB_REMIX_VERSION,"hl":"en","gl":"US"}},
+            "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true,
+        });
+        let req = self.http.post(PLAYER_URL).header("Content-Type", "application/json");
+        let v: Value = self.with_auth(req, "https://www.youtube.com").body(body.to_string()).send()?.json()?;
+        let st = &v["playabilityStatus"];
+        let fmts = v["streamingData"]["adaptiveFormats"].as_array().cloned().unwrap_or_default();
+        let audio: Vec<&Value> = fmts.iter().filter(|f| f["mimeType"].as_str().map(|m| m.starts_with("audio")).unwrap_or(false)).collect();
+        Ok(format!(
+            "status={} reason={} audio_formats={} with_url={} with_cipher={}",
+            st["status"].as_str().unwrap_or("?"),
+            st["reason"].as_str().unwrap_or(""),
+            audio.len(),
+            audio.iter().filter(|f| f["url"].is_string()).count(),
+            audio.iter().filter(|f| f["signatureCipher"].is_string() || f["cipher"].is_string()).count()
+        ))
+    }
+
     /// Who the session belongs to. An error means the session is not (or no longer) valid:
     /// a login counts only when `account_menu` returns an account header.
     pub fn account(&self) -> Result<crate::AccountInfo> {

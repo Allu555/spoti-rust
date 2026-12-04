@@ -1,6 +1,8 @@
 //! Headless harness for the whole pipeline: `bccli search <q>`, `bccli play <q> [secs]`.
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
+#[path = "../secure.rs"]
+mod secure;
 use ytm::{Client, SearchFilter};
 
 fn main() -> anyhow::Result<()> {
@@ -15,6 +17,11 @@ fn main() -> anyhow::Result<()> {
                     println!("  [{:?}] {} — {} ({})", i.kind, i.title, i.subtitle, i.id);
                 }
             }
+        }
+        "probe-web" => {
+            yt.set_auth(secure::load()?);
+            println!("signed_in={}", yt.is_signed_in());
+            println!("{}", yt.probe_web_player(&args[1])?);
         }
         "home" => {
             let h = yt.home()?;
