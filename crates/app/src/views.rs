@@ -22,6 +22,7 @@ enum NavIcon {
     Queue,
     Settings,
     Collection,
+    Add,
 }
 
 #[derive(Clone, Copy)]
@@ -60,6 +61,8 @@ impl App {
                 Route::Search(q, f) => self.page_search(ui, &q, f),
                 Route::Collection(id) => self.page_collection(ui, &id),
                 Route::Library => self.page_library(ui),
+                Route::Liked => self.page_liked(ui),
+                Route::UserPlaylist(id) => self.page_user_playlist(ui, &id),
                 Route::Queue => self.page_queue(ui),
                 Route::Settings => self.page_settings(ui),
             }
@@ -67,6 +70,12 @@ impl App {
     }
 
     // ───────────────────────────── chrome ─────────────────────────────
+
+    /// The current cover's vivid colour, for the Now Playing screen only.
+    fn now_vivid(&self) -> Option<Color32> {
+        let url = self.now.as_ref()?.thumb.as_deref()?;
+        self.imgs.vivid(&ytm::parse::resize_thumb(url, 160)).or_else(|| self.imgs.vivid(&ytm::parse::resize_thumb(url, 544)))
+    }
 
     fn now_accent(&self) -> Option<Color32> {
         let now = self.now.as_ref()?;
@@ -140,6 +149,23 @@ impl App {
                     }
                 }
 
+                ui.add_space(14.0);
+                ui.label(RichText::new("Playlists").size(12.0).color(MUTED).strong());
+                ui.add_space(2.0);
+                let liked_n = self.lib.liked.len();
+                if self.nav_item(ui, &format!("Liked Songs  ·  {liked_n}"), NavIcon::Collection, self.route == Route::Liked) {
+                    self.push(Act::Open(Route::Liked, None));
+                }
+                for pl in self.lib.playlists.iter().take(12) {
+                    let active = matches!(&self.route, Route::UserPlaylist(id) if *id == pl.id);
+                    if self.nav_item(ui, &pl.name, NavIcon::Collection, active) {
+                        self.push(Act::Open(Route::UserPlaylist(pl.id.clone()), None));
+                    }
+                }
+                if self.nav_item(ui, "New playlist", NavIcon::Add, false) {
+                    self.push(Act::NewPlaylist(None));
+                }
+
                 if !self.lib.saved.is_empty() {
                     ui.add_space(14.0);
                     let (div, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -202,6 +228,11 @@ impl App {
             NavIcon::Settings => icon_settings(ui.painter(), ic, 7.5, icon_col),
             NavIcon::Collection => {
                 ui.painter().circle_filled(ic, 3.2, icon_col);
+            }
+            NavIcon::Add => {
+                let st = Stroke::new(1.8_f32, icon_col);
+                ui.painter().line_segment([ic - vec2(6.0, 0.0), ic + vec2(6.0, 0.0)], st);
+                ui.painter().line_segment([ic - vec2(0.0, 6.0), ic + vec2(0.0, 6.0)], st);
             }
         }
 
@@ -568,10 +599,37 @@ impl App {
                         }
                     }
                 }
-                self.slider_paint(ui, r, if dur > 0.0 { pos / dur } else { 0.0 }, hot, resp.id);
+                self.wave_paint(ui, r, if dur > 0.0 { pos / dur } else { 0.0 }, hot, resp.id, HOVER);
                 ui.label(RichText::new(fmt_time(dur)).size(11.5).color(MUTED));
             });
         });
+    }
+
+    /// Seek bar: the played part is a gentle travelling wave while music plays, flat when paused.
+    fn wave_paint(&self, ui: &Ui, r: Rect, frac: f64, hot: bool, id: egui::Id, rest: Color32) {
+        let playing = self.play_state() == PlayState::Playing;
+        let amp = ui.ctx().animate_value_with_time(id.with("wave_amp"), if playing { 3.2 } else { 0.0 }, 0.35);
+        let hot_t = ui.ctx().animate_bool_responsive(id, hot);
+        let p = ui.painter();
+        let y = r.center().y;
+        let x_end = r.left() + r.width() * frac.clamp(0.0, 1.0) as f32;
+        p.line_segment([Pos2::new(x_end, y), Pos2::new(r.right(), y)], Stroke::new(2.0_f32 + hot_t, rest));
+        let t = ui.input(|i| i.time) as f32;
+        let mut pts = Vec::new();
+        let mut x = r.left();
+        while x < x_end {
+            let ramp = ((x - r.left()) / 18.0).min(1.0) * ((x_end - x) / 18.0).clamp(0.0, 1.0).max(0.35);
+            pts.push(Pos2::new(x, y + amp * ramp * (x * 0.42 - t * 5.5).sin()));
+            x += 2.0;
+        }
+        pts.push(Pos2::new(x_end, y));
+        if pts.len() >= 2 {
+            p.add(egui::epaint::PathShape::line(pts, Stroke::new(2.4_f32 + hot_t, Color32::WHITE)));
+        }
+        p.circle_filled(Pos2::new(x_end, y), 3.5 + 2.5 * hot_t, Color32::WHITE);
+        if amp > 0.05 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        }
     }
 
     fn slider_paint(&self, ui: &Ui, r: Rect, frac: f64, hot: bool, id: egui::Id) {
@@ -662,16 +720,16 @@ impl App {
     fn pill(&self, ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
         let font = FontId::proportional(14.5);
         let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x) + 42.0;
-        let (r, resp) = ui.allocate_exact_size(vec2(w, 38.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
         let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
         let bg = if primary { mix(ACCENT, ACCENT_HI, ht) } else { mix(ELEV, HOVER, ht) };
         if primary {
-            paint_shadow(ui.painter(), r, 19, 6.0 + ht * 2.0, with_alpha(ACCENT, (75.0 + ht * 40.0) as u8));
+            paint_shadow(ui.painter(), r, 9, 6.0 + ht * 2.0, with_alpha(ACCENT, (75.0 + ht * 40.0) as u8));
         }
-        ui.painter().rect_filled(r, CornerRadius::same(19), bg);
+        ui.painter().rect_filled(r, CornerRadius::same(9), bg);
         ui.painter().rect_stroke(
             r,
-            CornerRadius::same(19),
+            CornerRadius::same(9),
             Stroke::new(1.0_f32, if primary { with_alpha(Color32::WHITE, 45) } else { BORDER }),
             egui::StrokeKind::Inside,
         );
@@ -816,6 +874,26 @@ impl App {
                 if ui.button(if liked { "Remove from Liked Songs" } else { "Add to Liked Songs" }).clicked() {
                     self.push(Act::ToggleLike(item.clone()));
                     ui.close_menu();
+                }
+                ui.menu_button("Add to playlist", |ui| {
+                    if ui.button("New playlist…").clicked() {
+                        self.push(Act::NewPlaylist(Some(item.clone())));
+                        ui.close_menu();
+                    }
+                    for pl in &self.lib.playlists {
+                        if ui.button(&pl.name).clicked() {
+                            self.push(Act::AddToPlaylist(pl.id.clone(), item.clone()));
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if let Route::UserPlaylist(pid) = &self.route {
+                    if let Some(i) = self.lib.playlist(pid).and_then(|p| p.tracks.iter().position(|t| t.id == item.id)) {
+                        if ui.button("Remove from this playlist").clicked() {
+                            self.push(Act::RemoveFromPlaylist(pid.clone(), i));
+                            ui.close_menu();
+                        }
+                    }
                 }
                 ui.separator();
                 if let Some(a) = item.artists.first().and_then(|a| a.id.clone().map(|id| (a.name.clone(), id))) {
@@ -1378,8 +1456,8 @@ impl App {
         ui.add_space(14.0);
         let mut avg = None;
         ui.horizontal_top(|ui| {
-            let size = 220.0;
-            let radius = if kind == Kind::Artist { 110 } else { 12 };
+            let size = 240.0;
+            let radius = if kind == Kind::Artist { 120 } else { 8 };
             let (art_r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
             paint_shadow(ui.painter(), art_r, radius, 10.0, Color32::from_black_alpha(150));
             avg = self.paint_art_at(ui, art_r, thumb.as_deref(), radius);
@@ -1391,13 +1469,9 @@ impl App {
                     Kind::Artist => "ARTIST",
                     _ => "PLAYLIST",
                 };
-                let badge_w = ui.ctx().fonts(|f| f.layout_no_wrap(kind_label.to_string(), FontId::proportional(11.0), TEXT).size().x) + 16.0;
-                let (br, _) = ui.allocate_exact_size(vec2(badge_w, 20.0), Sense::hover());
-                ui.painter().rect_filled(br, CornerRadius::same(10), Color32::from_white_alpha(20));
-                ui.painter().rect_stroke(br, CornerRadius::same(10), Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
-                ui.painter().text(br.center(), Align2::CENTER_CENTER, kind_label, FontId::proportional(10.5), TEXT);
+                ui.label(RichText::new(kind_label).size(11.5).color(MUTED).strong());
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(RichText::new(&title).size(36.0).strong()).wrap());
+                ui.add(egui::Label::new(RichText::new(&title).font(bold(32.0))).wrap());
                 if kind == Kind::Album {
                     ui.horizontal(|ui| {
                         for (n, a) in page.artists.iter().enumerate() {
@@ -1406,7 +1480,7 @@ impl App {
                             }
                             match &a.id {
                                 Some(aid) => {
-                                    if ui.add(egui::Label::new(RichText::new(&a.name).size(16.0).color(ACCENT)).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    if ui.add(egui::Label::new(RichText::new(&a.name).font(bold(19.0)).color(ACCENT)).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                         self.push(Act::Open(Route::Collection(aid.clone()), None));
                                     }
                                 }
@@ -1448,8 +1522,7 @@ impl App {
         let width = ui.available_width() + 48.0;
         let left = ui.max_rect().left() - 24.0;
         let rect = Rect::from_min_max(Pos2::new(left, top_y - 80.0), Pos2::new(left + width, end_y + 10.0));
-        let tint_col = avg.map(tint).unwrap_or(ELEV);
-        ui.painter().set(shape_slot, vgradient_shape(rect, tint_col, BG));
+        let _ = (shape_slot, rect, avg); // flat like Apple Music: no tinted header
 
         ui.add_space(18.0);
         if !page.description.is_empty() && kind != Kind::Album {
@@ -1505,6 +1578,31 @@ impl App {
             } else {
                 self.track_list(ui, &self.lib.liked, Play::List(&self.lib.liked), false, "liked");
             }
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Your playlists").font(bold(21.0)));
+                if self.pill(ui, "New playlist", false).clicked() {
+                    self.push(Act::NewPlaylist(None));
+                }
+            });
+            ui.add_space(6.0);
+            if self.lib.playlists.is_empty() {
+                ui.label(RichText::new("Make a playlist, then right-click any song → Add to playlist.").color(MUTED));
+            }
+            for pl in &self.lib.playlists {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+                if ht > 0.01 {
+                    ui.painter().rect_filled(r, CornerRadius::same(8), with_alpha(ELEV, (ht * 230.0) as u8));
+                }
+                let cover = egui::Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(40.0, 40.0));
+                self.paint_user_cover(ui, cover, pl, 6);
+                ui.painter().text(r.min + vec2(58.0, 17.0), Align2::LEFT_CENTER, &pl.name, bold(15.0), TEXT);
+                ui.painter().text(r.min + vec2(58.0, 35.0), Align2::LEFT_CENTER, format!("{} songs", pl.tracks.len()), FontId::proportional(12.5), MUTED);
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.push(Act::Open(Route::UserPlaylist(pl.id.clone()), None));
+                }
+            }
             if !self.lib.saved.is_empty() {
                 ui.add_space(18.0);
                 ui.label(RichText::new("Saved albums, playlists & artists").font(bold(21.0)));
@@ -1528,6 +1626,106 @@ impl App {
                 ui.add_space(6.0);
                 let recent: Vec<Item> = self.lib.recent.iter().take(25).cloned().collect();
                 self.track_list(ui, &recent, Play::List(&recent), false, "recent");
+            }
+        });
+    }
+
+    /// Cover for a local playlist: the first track's art, or a plain tile with a note.
+    fn paint_user_cover(&self, ui: &Ui, rect: egui::Rect, pl: &crate::library::UserPlaylist, radius: u8) {
+        let url = pl.tracks.iter().find_map(|t| t.thumb.clone());
+        match url {
+            Some(u) => {
+                let sized = ytm::parse::resize_thumb(&u, 300);
+                if let Some((t, _)) = self.imgs.get(&sized) {
+                    paint_art(ui.painter(), rect, &t, radius);
+                } else {
+                    ui.painter().rect_filled(rect, CornerRadius::same(radius), ELEV);
+                }
+            }
+            None => {
+                ui.painter().rect_filled(rect, CornerRadius::same(radius), ELEV);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, "♪", bold(rect.height() * 0.45), MUTED);
+            }
+        }
+    }
+
+    fn page_liked(&self, ui: &mut Ui) {
+        self.scroll(ui, "liked", |ui| {
+            self.page_title(ui, "Liked Songs");
+            ui.label(RichText::new(format!("{} songs", self.lib.liked.len())).color(MUTED));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if !self.lib.liked.is_empty() {
+                    if self.pill(ui, "Play", true).clicked() {
+                        self.push(Act::PlayList(self.lib.liked.clone(), 0));
+                    }
+                    if self.pill(ui, "Shuffle", false).clicked() {
+                        let mut v = self.lib.liked.clone();
+                        shuffle_vec(&mut v);
+                        self.push(Act::PlayList(v, 0));
+                    }
+                }
+            });
+            ui.add_space(12.0);
+            if self.lib.liked.is_empty() {
+                ui.label(RichText::new("Tap the ♥ on any song and it lands here.").color(MUTED));
+            } else {
+                self.track_list(ui, &self.lib.liked, Play::List(&self.lib.liked), true, "liked-page");
+            }
+        });
+    }
+
+    fn page_user_playlist(&self, ui: &mut Ui, id: &str) {
+        let Some(pl) = self.lib.playlist(id) else {
+            self.scroll(ui, "up-missing", |ui| {
+                self.page_title(ui, "Playlist");
+                ui.label(RichText::new("This playlist no longer exists.").color(MUTED));
+            });
+            return;
+        };
+        self.scroll(ui, &format!("up-{id}"), |ui| {
+            ui.add_space(14.0);
+            ui.horizontal_top(|ui| {
+                let (cover, _) = ui.allocate_exact_size(vec2(200.0, 200.0), Sense::hover());
+                self.paint_user_cover(ui, cover, pl, 8);
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.add_space(30.0);
+                    ui.label(RichText::new("PLAYLIST").size(12.0).color(MUTED).strong());
+                    let mut name = pl.name.clone();
+                    let te = ui.add(
+                        egui::TextEdit::singleline(&mut name)
+                            .font(bold(30.0))
+                            .frame(false)
+                            .desired_width(ui.available_width().min(520.0)),
+                    );
+                    if te.changed() {
+                        self.push(Act::RenamePlaylist(id.to_string(), name));
+                    }
+                    ui.label(RichText::new(format!("{} songs  ·  stored on this PC", pl.tracks.len())).color(MUTED));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if !pl.tracks.is_empty() {
+                            if self.pill(ui, "Play", true).clicked() {
+                                self.push(Act::PlayList(pl.tracks.clone(), 0));
+                            }
+                            if self.pill(ui, "Shuffle", false).clicked() {
+                                let mut v = pl.tracks.clone();
+                                shuffle_vec(&mut v);
+                                self.push(Act::PlayList(v, 0));
+                            }
+                        }
+                        if self.pill(ui, "Delete", false).clicked() {
+                            self.push(Act::DeletePlaylist(id.to_string()));
+                        }
+                    });
+                });
+            });
+            ui.add_space(16.0);
+            if pl.tracks.is_empty() {
+                ui.label(RichText::new("Empty. Right-click any song → Add to playlist.").color(MUTED));
+            } else {
+                self.track_list(ui, &pl.tracks, Play::List(&pl.tracks), true, &format!("upl-{id}"));
             }
         });
     }
@@ -1822,11 +2020,12 @@ impl App {
 
     fn now_playing_view(&self, ctx: &egui::Context) {
         let Some(now) = self.now.clone() else { return };
-        let base_col = self.now_accent().unwrap_or(Color32::from_rgb(60, 60, 60));
-        let tl = mix(Color32::from_rgb(16, 14, 16), base_col, 0.44);
-        let tr = mix(Color32::from_rgb(14, 14, 18), base_col, 0.28);
-        let br = mix(Color32::from_rgb(18, 16, 16), base_col, 0.36);
-        let bl = mix(Color32::from_rgb(12, 12, 14), base_col, 0.22);
+        // Now Playing is the one screen that takes the cover's real colour.
+        let base_col = self.now_vivid().unwrap_or(Color32::from_rgb(70, 70, 74));
+        let tl = mix(Color32::from_rgb(14, 14, 16), base_col, 0.46);
+        let tr = mix(Color32::from_rgb(12, 12, 14), base_col, 0.24);
+        let br = mix(Color32::from_rgb(12, 12, 14), base_col, 0.34);
+        let bl = mix(Color32::from_rgb(10, 10, 12), base_col, 0.18);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(0)))
@@ -1952,8 +2151,16 @@ impl App {
                     ui.add_space(side);
                 }
                 let (art_r, _) = ui.allocate_exact_size(vec2(art_size, art_size), Sense::hover());
-                paint_shadow(ui.painter(), art_r, 14, 16.0, Color32::from_black_alpha(175));
+                // Soft glow in the cover's colour that breathes gently while music plays.
+                let glow = self.now_vivid().unwrap_or(Color32::from_rgb(120, 120, 130));
+                let t = ui.input(|i| i.time) as f32;
+                let breathe = if self.play_state() == PlayState::Playing { 0.5 + 0.5 * (t * 1.6).sin() } else { 0.5 };
+                paint_glow(ui.painter(), art_r, 18, 110.0 * (0.92 + 0.16 * breathe), glow, 230);
+                paint_shadow(ui.painter(), art_r, 14, 14.0, Color32::from_black_alpha(140));
                 self.paint_art_at(ui, art_r, now.thumb.as_deref(), 14);
+                if self.play_state() == PlayState::Playing {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                }
             });
             ui.add_space(18.0);
 
@@ -2027,18 +2234,8 @@ impl App {
                     }
                 }
             }
-            // Custom crisp white-on-translucent seek bar
-            let ht = ui.ctx().animate_bool_responsive(sresp.id, hot);
-            let y = sr.center().y;
-            let hh = 2.0 + ht * 1.2;
-            let track = Rect::from_min_max(Pos2::new(sr.left(), y - hh), Pos2::new(sr.right(), y + hh));
-            ui.painter().rect_filled(track, CornerRadius::same(3), Color32::from_white_alpha(55));
             let frac = if dur > 0.0 { (pos / dur).clamp(0.0, 1.0) } else { 0.0 };
-            let x = sr.left() + sr.width() * frac as f32;
-            ui.painter().rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.max.y)), CornerRadius::same(3), Color32::from_white_alpha(230));
-            if ht > 0.02 {
-                ui.painter().circle_filled(Pos2::new(x, y), 6.0 * ht, Color32::WHITE);
-            }
+            self.wave_paint(ui, sr, frac, hot, sresp.id, Color32::from_white_alpha(60));
 
             // Elapsed / -Remaining timestamps
             ui.allocate_ui_with_layout(vec2(col_w, 16.0), egui::Layout::left_to_right(Align::Center), |ui| {
@@ -2205,4 +2402,15 @@ fn greeting() -> &'static str {
     }
     #[cfg(not(windows))]
     "Welcome back"
+}
+
+/// Cheap shuffle without pulling in a RNG crate.
+fn shuffle_vec<T>(v: &mut Vec<T>) {
+    let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
+    for i in (1..v.len()).rev() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        v.swap(i, (x % (i as u64 + 1)) as usize);
+    }
 }

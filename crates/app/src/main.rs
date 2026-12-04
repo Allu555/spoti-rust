@@ -38,6 +38,9 @@ pub enum Route {
     /// An album, artist or playlist by browse id.
     Collection(String),
     Library,
+    Liked,
+    /// A playlist made inside the app, by its local id.
+    UserPlaylist(String),
     Queue,
     Settings,
 }
@@ -71,6 +74,12 @@ pub enum Act {
     SignIn,
     SignOut,
     WebWindow(bool),
+    /// Create a playlist (optionally with a first song) and open it.
+    NewPlaylist(Option<Item>),
+    AddToPlaylist(String, Item),
+    RemoveFromPlaylist(String, usize),
+    RenamePlaylist(String, String),
+    DeletePlaylist(String),
 }
 
 #[derive(Clone)]
@@ -1027,6 +1036,22 @@ impl App {
                 }
                 Act::ToggleLyrics => self.show_lyrics.set(!self.show_lyrics.get()),
                 Act::ToggleNowPlaying => self.show_now_playing.set(!self.show_now_playing.get()),
+                Act::NewPlaylist(first) => {
+                    let id = self.lib.new_playlist(None);
+                    if let Some(it) = first {
+                        self.lib.add_to_playlist(&id, &it);
+                    }
+                    self.navigate(Route::UserPlaylist(id));
+                }
+                Act::AddToPlaylist(id, it) => self.lib.add_to_playlist(&id, &it),
+                Act::RemoveFromPlaylist(id, i) => self.lib.remove_from_playlist(&id, i),
+                Act::RenamePlaylist(id, n) => self.lib.rename_playlist(&id, &n),
+                Act::DeletePlaylist(id) => {
+                    self.lib.delete_playlist(&id);
+                    if matches!(&self.route, Route::UserPlaylist(r) if *r == id) {
+                        self.navigate(Route::Library);
+                    }
+                }
                 Act::ClearHistory => {
                     self.lib.recent.clear();
                     self.lib.save();

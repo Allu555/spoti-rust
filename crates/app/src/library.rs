@@ -5,9 +5,18 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use ytm::Item;
 
+/// A playlist the user made inside Spot-Rust (kept on this PC).
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UserPlaylist {
+    pub id: String,
+    pub name: String,
+    pub tracks: Vec<Item>,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Library {
+    pub playlists: Vec<UserPlaylist>,
     pub liked: Vec<Item>,
     pub saved: Vec<Item>,
     pub recent: Vec<Item>,
@@ -19,7 +28,7 @@ pub struct Library {
 
 impl Default for Library {
     fn default() -> Self {
-        Self { liked: vec![], saved: vec![], recent: vec![], volume: 0.8, shuffle: false, repeat: 0 }
+        Self { playlists: vec![], liked: vec![], saved: vec![], recent: vec![], volume: 0.8, shuffle: false, repeat: 0 }
     }
 }
 
@@ -78,6 +87,51 @@ impl Library {
         } else {
             self.saved.insert(0, item.clone());
         }
+        self.save();
+    }
+
+    pub fn playlist(&self, id: &str) -> Option<&UserPlaylist> {
+        self.playlists.iter().find(|p| p.id == id)
+    }
+
+    /// Creates an empty playlist and returns its id.
+    pub fn new_playlist(&mut self, name: Option<String>) -> String {
+        let n = self.playlists.len() + 1;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let id = format!("up{stamp}");
+        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("My playlist {n}"));
+        self.playlists.push(UserPlaylist { id: id.clone(), name, tracks: vec![] });
+        self.save();
+        id
+    }
+
+    pub fn add_to_playlist(&mut self, id: &str, item: &Item) {
+        if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
+            if !p.tracks.iter().any(|t| t.id == item.id) {
+                p.tracks.push(item.clone());
+            }
+        }
+        self.save();
+    }
+
+    pub fn remove_from_playlist(&mut self, id: &str, idx: usize) {
+        if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
+            if idx < p.tracks.len() {
+                p.tracks.remove(idx);
+            }
+        }
+        self.save();
+    }
+
+    pub fn rename_playlist(&mut self, id: &str, name: &str) {
+        if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
+            p.name = name.to_string();
+        }
+        self.save();
+    }
+
+    pub fn delete_playlist(&mut self, id: &str) {
+        self.playlists.retain(|p| p.id != id);
         self.save();
     }
 

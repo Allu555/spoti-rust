@@ -95,6 +95,24 @@ pub fn quad_gradient(painter: &Painter, rect: Rect, tl: Color32, tr: Color32, br
     painter.add(epaint::Shape::mesh(mesh));
 }
 
+/// Smooth glow around a rounded rectangle (many faint layers, so no visible banding).
+pub fn paint_glow(painter: &Painter, rect: Rect, radius: u8, spread: f32, color: Color32, peak: u8) {
+    let n = 22;
+    for i in (1..=n).rev() {
+        let f = i as f32 / n as f32;
+        let a = (peak as f32 * (1.0 - f).powi(2) * 0.06).clamp(0.0, 255.0) as u8;
+        if a == 0 {
+            continue;
+        }
+        let ex = spread * f;
+        painter.rect_filled(
+            rect.expand(ex),
+            CornerRadius::same(radius.saturating_add(ex as u8)),
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a),
+        );
+    }
+}
+
 /// Soft layered drop shadow / glow around a rounded rectangle.
 pub fn paint_shadow(painter: &Painter, rect: Rect, radius: u8, spread: f32, color: Color32) {
     let layers = 4;

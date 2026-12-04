@@ -98,7 +98,7 @@ Workspace (`crates/`):
 * **`app`** — egui/eframe UI: sidebar, search with suggestions, Home/Browse/Library/
   Queue/Settings, album/artist/playlist pages with cover-tinted headers, track lists,
   card shelves, player bar (seek, volume, shuffle, repeat), synced lyrics panel, queue
-  with radio auto-extension, next-track prefetch, Windows media keys / system media overlay (SMTC), likes/saved/history persisted to
+  with radio auto-extension, next-track prefetch, Windows media keys / system media overlay (SMTC), likes, your own playlists, saved items and history persisted to
   `%APPDATA%\SpotRust\library.json`. `bccli` is a headless harness used to test the
   pipeline.
 
