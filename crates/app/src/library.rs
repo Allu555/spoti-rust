@@ -1,5 +1,5 @@
 //! Everything the user keeps: likes, saved albums/playlists, history, settings.
-//! Stored as JSON in %APPDATA%\BitChord\library.json.
+//! Stored as JSON in %APPDATA%\SpotRust\library.json.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ impl Default for Library {
 
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("BitChord")
+    base.join("SpotRust")
 }
 
 fn path() -> PathBuf {
@@ -34,6 +34,14 @@ fn path() -> PathBuf {
 
 impl Library {
     pub fn load() -> Self {
+        // Carry over likes/history from the earlier "BitChord" folder name (library only; never the session).
+        if !path().exists() {
+            let old = data_dir().with_file_name("BitChord").join("library.json");
+            if old.exists() {
+                let _ = std::fs::create_dir_all(data_dir());
+                let _ = std::fs::copy(old, path());
+            }
+        }
         std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 

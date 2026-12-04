@@ -62,7 +62,7 @@ pub fn fetch(
     album: Option<&str>,
     duration: Option<u32>,
 ) -> Result<Option<Lyrics>> {
-    let ua = "BitChord-Rust/0.1 (https://github.com/kushagrasinghx/BitChord)";
+    let ua = "Spot-Rust/0.1 (https://github.com/Allu555/spoti-rust)";
     let cleaned = clean_title(title);
 
     // 1. Exact signature lookup.

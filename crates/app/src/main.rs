@@ -949,8 +949,8 @@ impl eframe::App for App {
         }
         // Only when it changes: a viewport command every frame keeps the event loop spinning.
         let title = match &self.now {
-            Some(n) => format!("{} — {} · BitChord", n.title, n.artist_line()),
-            None => "BitChord".to_string(),
+            Some(n) => format!("{} — {} · Spot-Rust", n.title, n.artist_line()),
+            None => "Spot-Rust".to_string(),
         };
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -970,20 +970,31 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("BitChord")
+            .with_title("Spot-Rust")
+            .with_icon(window_icon())
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([960.0, 620.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "BitChord",
+        "Spot-Rust",
         options,
         Box::new(|cc| match App::new(cc) {
             Ok(app) => Ok(Box::new(app)),
-            Err(e) => Err(format!("BitChord couldn't start: {e:#}").into()),
+            Err(e) => Err(format!("Spot-Rust couldn't start: {e:#}").into()),
         }),
     )
 }
 
 #[allow(dead_code)]
 fn _kind_is_used(_: Kind) {}
+
+fn window_icon() -> egui::IconData {
+    match image::load_from_memory(include_bytes!("../../../assets/logo.png")) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
+        }
+        Err(_) => egui::IconData::default(),
+    }
+}

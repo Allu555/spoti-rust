@@ -62,17 +62,18 @@ impl App {
                 // logo
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::same(8), ACCENT);
-                    // three equaliser bars
-                    for (i, h) in [10.0f32, 18.0, 13.0].iter().enumerate() {
-                        let x = r.left() + 8.0 + i as f32 * 5.5;
+                    ui.painter().rect_filled(r, CornerRadius::same(8), Color32::from_rgb(184, 60, 181));
+                    // five equaliser bars (matches assets/logo.png)
+                    for (i, h) in [8.0f32, 14.0, 20.0, 14.0, 8.0].iter().enumerate() {
+                        let x = r.left() + 5.0 + i as f32 * 4.2;
+                        let cy = r.center().y;
                         ui.painter().rect_filled(
-                            Rect::from_min_max(Pos2::new(x, r.bottom() - 7.0 - h), Pos2::new(x + 3.5, r.bottom() - 7.0)),
+                            Rect::from_min_max(Pos2::new(x, cy - h / 2.0), Pos2::new(x + 2.6, cy + h / 2.0)),
                             CornerRadius::same(1),
                             Color32::WHITE,
                         );
                     }
-                    ui.label(RichText::new("BitChord").size(20.0).strong());
+                    ui.label(RichText::new("Spot-Rust").size(20.0).strong());
                 });
                 ui.add_space(18.0);
 
@@ -1276,7 +1277,7 @@ impl App {
                         ui.label(RichText::new(e.clone()).color(Color32::from_rgb(255, 130, 130)));
                         ui.add_space(4.0);
                     }
-                    ui.label(RichText::new("Not signed in. Signing in with your own Google account helps with age-restricted tracks and YouTube's \"confirm you're not a bot\" check. You type your password into Google's own page; BitChord never sees it.").color(MUTED));
+                    ui.label(RichText::new("Not signed in. Signing in with your own Google account helps with age-restricted tracks and YouTube's \"confirm you're not a bot\" check. You type your password into Google's own page; Spot-Rust never sees it.").color(MUTED));
                     ui.add_space(6.0);
                     if self.pill(ui, "Sign in with Google", true).clicked() {
                         self.push(Act::SignIn);
@@ -1294,7 +1295,7 @@ impl App {
             }
             ui.add_space(14.0);
             self.heading(ui, "About");
-            ui.label(RichText::new("BitChord for Windows · a Rust port inspired by BitChord (GPL-3.0). Not affiliated with YouTube or Google.").color(MUTED));
+            ui.label(RichText::new("Spot-Rust for Windows · a Rust port inspired by BitChord by kushagrasinghx (GPL-3.0). Not affiliated with YouTube or Google.").color(MUTED));
             ui.add_space(14.0);
             self.heading(ui, "Keyboard");
             ui.label(RichText::new("Space — play/pause   ·   ←/→ — seek 5 s   ·   Ctrl+←/→ — previous/next   ·   ↑/↓ — volume   ·   Ctrl+K or / — search").color(MUTED));

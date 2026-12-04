@@ -14,7 +14,7 @@ const ENTROPY: &[u8] = b"BitChord-session-v1";
 
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("BitChord")
+    base.join("SpotRust")
 }
 
 fn session_path() -> PathBuf {
@@ -24,7 +24,7 @@ fn session_path() -> PathBuf {
 /// Where the login window keeps its browser profile. Wiped before and after every sign-in.
 pub fn webview_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("BitChord").join("login-webview")
+    base.join("SpotRust").join("login-webview")
 }
 
 #[cfg(windows)]

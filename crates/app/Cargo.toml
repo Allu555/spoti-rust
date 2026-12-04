@@ -1,16 +1,19 @@
 [package]
-name = "bitchord"
+name = "spot-rust"
 version.workspace = true
 edition.workspace = true
-description = "BitChord for Windows: a native YouTube Music client written in Rust"
+description = "Spot-Rust for Windows: a native YouTube Music client written in Rust"
 
 [[bin]]
-name = "bitchord"
+name = "spot-rust"
 path = "src/main.rs"
 
 [[bin]]
 name = "bccli"
 path = "src/bin/bccli.rs"
+
+[build-dependencies]
+embed-resource = "3"
 
 [dependencies]
 ytm = { path = "../ytm" }

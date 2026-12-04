@@ -1,4 +1,4 @@
-//! The sign-in window. Runs as its own short-lived process (`bitchord --login-window`) so that
+//! The sign-in window. Runs as its own short-lived process (`spot-rust --login-window`) so that
 //! its event loop, WebView2 profile and crashes are isolated from the player, and so the cookies
 //! go straight from the browser into DPAPI-encrypted storage without crossing a pipe.
 //!
@@ -28,7 +28,7 @@ pub fn run() -> i32 {
 
     let event_loop = EventLoop::new();
     let Ok(window) = WindowBuilder::new()
-        .with_title("Sign in to YouTube Music — BitChord")
+        .with_title("Sign in to YouTube Music — Spot-Rust")
         .with_inner_size(LogicalSize::new(520.0, 760.0))
         .build(&event_loop)
     else {

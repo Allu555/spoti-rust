@@ -99,7 +99,7 @@ Workspace (`crates/`):
   Queue/Settings, album/artist/playlist pages with cover-tinted headers, track lists,
   card shelves, player bar (seek, volume, shuffle, repeat), synced lyrics panel, queue
   with radio auto-extension, next-track prefetch, Windows media keys / system media overlay (SMTC), likes/saved/history persisted to
-  `%APPDATA%\BitChord\library.json`. `bccli` is a headless harness used to test the
+  `%APPDATA%\SpotRust\library.json`. `bccli` is a headless harness used to test the
   pipeline.
 
 ### Not implemented (deferred, not forgotten)
@@ -110,10 +110,10 @@ equalizer; bit-perfect output; installer.
 
 ### Sign-in (implemented, secure by design)
 Settings → Account → *Sign in with Google* opens Google's real login page in a WebView2 window
-run as a **separate short-lived process** (`bitchord --login-window`). BitChord never sees the
+run as a **separate short-lived process** (`spot-rust --login-window`). Spot-Rust never sees the
 password; once the browser lands on music.youtube.com with a session, only that site's cookies are
 read and encrypted with **Windows DPAPI** (bound to your Windows user, plus an app-specific
-entropy) into `%APPDATA%\BitChord\session.bin`. The login browser profile is wiped before and
+entropy) into `%APPDATA%\SpotRust\session.bin`. The login browser profile is wiped before and
 after. Requests use `SAPISIDHASH` auth and the cookies are attached **only** to the two YouTube API
 hosts. Sign out deletes the file. A session counts only if YouTube's `account_menu` confirms it;
 a rejected session is deleted automatically.

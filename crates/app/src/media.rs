@@ -35,8 +35,8 @@ impl Media {
             _ => return None,
         };
         let mut controls = MediaControls::new(PlatformConfig {
-            dbus_name: "bitchord",
-            display_name: "BitChord",
+            dbus_name: "spot_rust",
+            display_name: "Spot-Rust",
             hwnd: Some(hwnd),
         })
         .ok()?;

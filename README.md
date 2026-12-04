@@ -1,4 +1,8 @@
-# BitChord for Windows (Rust)
+# Spot-Rust
+
+<img src="assets/logo.png" width="96" align="right" alt="Spot-Rust logo">
+
+A native Windows YouTube Music client in Rust.
 
 A native Windows YouTube Music client written in Rust: one `.exe`, no browser, no Electron,
 no JavaScript runtime. It's a ground-up Rust re-implementation of the behaviour of
@@ -12,18 +16,18 @@ works, and how this maps onto it: **[docs/ANALYSIS.md](docs/ANALYSIS.md)**.
 - Playback of YouTube Music audio (AAC, decoded natively → WASAPI), gapless-ish with
   next-track prefetch, seek, volume, shuffle, repeat, queue with automatic radio
 - Time-synced lyrics (LRCLIB) in a side panel; click a line to seek
-- Likes, saved albums/playlists/artists, history (stored in `%APPDATA%\BitChord\library.json`)
+- Likes, saved albums/playlists/artists, history (stored in `%APPDATA%\SpotRust\library.json`)
 - Windows media keys + system media overlay (SMTC)
 - Non-Latin titles use Windows' own fallback fonts. CJK should render properly; Indic and Arabic show glyphs but egui does no text shaping, so conjuncts/joining may look wrong
 
 ## Run
 ```
-bitchord.exe                         # normal start
-bitchord.exe --search "daft punk"    # open a search
-bitchord.exe --play "get lucky"      # search and play the first song
-bitchord.exe --play-id dQw4w9WgXcQ   # play a video id
-bitchord.exe --open MPREb_7ltM34kr0mH --lyrics     # open an album / artist (UC…) / playlist, lyrics panel on
-bitchord.exe --page library          # home | browse | library | queue | settings
+spot-rust.exe                         # normal start
+spot-rust.exe --search "daft punk"    # open a search
+spot-rust.exe --play "get lucky"      # search and play the first song
+spot-rust.exe --play-id dQw4w9WgXcQ   # play a video id
+spot-rust.exe --open MPREb_7ltM34kr0mH --lyrics     # open an album / artist (UC…) / playlist, lyrics panel on
+spot-rust.exe --page library          # home | browse | library | queue | settings
 ```
 Keys: `Space` play/pause · `←/→` seek 5 s · `Ctrl+←/→` previous/next · `↑/↓` volume · `Ctrl+K` or `/` search.
 
@@ -59,4 +63,4 @@ network integration: `cargo test -p ytm -- --ignored`.
 License: GPL-3.0-or-later (same as the project it re-implements).
 
 ## Signing in (optional)
-Settings → Account → *Sign in with Google*. Your password goes only to Google's own page; the session cookies are stored encrypted with Windows DPAPI at `%APPDATA%\BitChord\session.bin` and sent only to youtube.com. *Sign out* deletes them. Whether signing in clears YouTube's "confirm you're not a bot" check can't be guaranteed.
+Settings → Account → *Sign in with Google*. Your password goes only to Google's own page; the session cookies are stored encrypted with Windows DPAPI at `%APPDATA%\SpotRust\session.bin` and sent only to youtube.com. *Sign out* deletes them. Whether signing in clears YouTube's "confirm you're not a bot" check can't be guaranteed.
