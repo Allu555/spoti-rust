@@ -347,6 +347,7 @@ impl App {
                     self.route = match p.as_str() {
                         "browse" => Route::Browse,
                         "library" => Route::Library,
+                        "liked" => Route::Liked,
                         "queue" => Route::Queue,
                         "settings" => Route::Settings,
                         _ => Route::Home,

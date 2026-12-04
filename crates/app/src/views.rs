@@ -1563,20 +1563,6 @@ impl App {
     fn page_library(&self, ui: &mut Ui) {
         self.scroll(ui, "library", |ui| {
             self.page_title(ui, "Library");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Liked songs").font(bold(21.0)));
-                if !self.lib.liked.is_empty() {
-                    if self.pill(ui, "Play", true).clicked() {
-                        self.push(Act::PlayList(self.lib.liked.clone(), 0));
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            if self.lib.liked.is_empty() {
-                ui.label(RichText::new("Songs you like (♥) show up here. They're stored on this PC.").color(MUTED));
-            } else {
-                self.track_list(ui, &self.lib.liked, Play::List(&self.lib.liked), false, "liked");
-            }
             ui.add_space(18.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Your playlists").font(bold(21.0)));
@@ -1586,7 +1572,23 @@ impl App {
             });
             ui.add_space(6.0);
             if self.lib.playlists.is_empty() {
+                ui.add_space(4.0);
                 ui.label(RichText::new("Make a playlist, then right-click any song → Add to playlist.").color(MUTED));
+            }
+            {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+                if ht > 0.01 {
+                    ui.painter().rect_filled(r, CornerRadius::same(8), with_alpha(ELEV, (ht * 230.0) as u8));
+                }
+                let cover = egui::Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(40.0, 40.0));
+                self.paint_tracks_cover(ui, cover, &self.lib.liked, 6, true);
+                let n = self.lib.liked.len();
+                ui.painter().text(r.min + vec2(58.0, 17.0), Align2::LEFT_CENTER, "Liked Songs", bold(15.0), TEXT);
+                ui.painter().text(r.min + vec2(58.0, 35.0), Align2::LEFT_CENTER, format!("{n} {}", if n == 1 { "song" } else { "songs" }), FontId::proportional(12.5), MUTED);
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.push(Act::Open(Route::Liked, None));
+                }
             }
             for pl in &self.lib.playlists {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
@@ -1597,7 +1599,7 @@ impl App {
                 let cover = egui::Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(40.0, 40.0));
                 self.paint_user_cover(ui, cover, pl, 6);
                 ui.painter().text(r.min + vec2(58.0, 17.0), Align2::LEFT_CENTER, &pl.name, bold(15.0), TEXT);
-                ui.painter().text(r.min + vec2(58.0, 35.0), Align2::LEFT_CENTER, format!("{} songs", pl.tracks.len()), FontId::proportional(12.5), MUTED);
+                ui.painter().text(r.min + vec2(58.0, 35.0), Align2::LEFT_CENTER, format!("{} {}", pl.tracks.len(), if pl.tracks.len() == 1 { "song" } else { "songs" }), FontId::proportional(12.5), MUTED);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Open(Route::UserPlaylist(pl.id.clone()), None));
                 }
@@ -1629,43 +1631,84 @@ impl App {
         });
     }
 
-    /// Cover for a local playlist: the first track's art, or a plain tile with a note.
+    /// Cover for a local playlist: first art, or a 2x2 collage once there are four different covers.
     fn paint_user_cover(&self, ui: &Ui, rect: egui::Rect, pl: &crate::library::UserPlaylist, radius: u8) {
-        let url = pl.tracks.iter().find_map(|t| t.thumb.clone());
-        match url {
-            Some(u) => {
-                let sized = ytm::parse::resize_thumb(&u, 300);
-                if let Some((t, _)) = self.imgs.get(&sized) {
-                    paint_art(ui.painter(), rect, &t, radius);
-                } else {
-                    ui.painter().rect_filled(rect, CornerRadius::same(radius), ELEV);
+        self.paint_tracks_cover(ui, rect, &pl.tracks, radius, false);
+    }
+
+    fn paint_tracks_cover(&self, ui: &Ui, rect: egui::Rect, tracks: &[Item], radius: u8, heart: bool) {
+        let mut urls: Vec<String> = vec![];
+        for t in tracks {
+            if let Some(u) = &t.thumb {
+                if !urls.contains(u) {
+                    urls.push(u.clone());
                 }
             }
-            None => {
-                ui.painter().rect_filled(rect, CornerRadius::same(radius), ELEV);
+            if urls.len() == 4 {
+                break;
+            }
+        }
+        let art = |r: egui::Rect, u: &str, rad: u8| {
+            if let Some((t, _)) = self.imgs.get(&ytm::parse::resize_thumb(u, 300)) {
+                paint_art(ui.painter(), r, &t, rad);
+            } else {
+                ui.painter().rect_filled(r, CornerRadius::same(rad), ELEV);
+            }
+        };
+        if urls.len() >= 4 {
+            let h = rect.size() / 2.0;
+            for (i, u) in urls.iter().enumerate() {
+                let o = vec2((i % 2) as f32 * h.x, (i / 2) as f32 * h.y);
+                art(egui::Rect::from_min_size(rect.min + o, h), u, radius / 2);
+            }
+        } else if let Some(u) = urls.first() {
+            art(rect, u, radius);
+        } else {
+            ui.painter().rect_filled(rect, CornerRadius::same(radius), ELEV);
+            if heart {
+                icon_heart(ui.painter(), rect.center(), rect.height() * 0.2, Color32::WHITE, true);
+            } else {
                 ui.painter().text(rect.center(), Align2::CENTER_CENTER, "♪", bold(rect.height() * 0.45), MUTED);
             }
+        }
+        if heart && !urls.is_empty() {
+            // small heart badge so it reads as "Liked"
+            let c = rect.right_bottom() - vec2(rect.height() * 0.11, rect.height() * 0.11);
+            let rr = rect.height() * 0.055;
+            ui.painter().circle_filled(c, rr * 1.7, Color32::from_black_alpha(170));
+            icon_heart(ui.painter(), c, rr, Color32::WHITE, true);
         }
     }
 
     fn page_liked(&self, ui: &mut Ui) {
         self.scroll(ui, "liked", |ui| {
-            self.page_title(ui, "Liked Songs");
-            ui.label(RichText::new(format!("{} songs", self.lib.liked.len())).color(MUTED));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if !self.lib.liked.is_empty() {
-                    if self.pill(ui, "Play", true).clicked() {
-                        self.push(Act::PlayList(self.lib.liked.clone(), 0));
-                    }
-                    if self.pill(ui, "Shuffle", false).clicked() {
-                        let mut v = self.lib.liked.clone();
-                        shuffle_vec(&mut v);
-                        self.push(Act::PlayList(v, 0));
-                    }
-                }
+            ui.add_space(14.0);
+            ui.horizontal_top(|ui| {
+                let (cover, _) = ui.allocate_exact_size(vec2(200.0, 200.0), Sense::hover());
+                self.paint_tracks_cover(ui, cover, &self.lib.liked, 8, true);
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.add_space(30.0);
+                    ui.label(RichText::new("PLAYLIST").size(12.0).color(MUTED).strong());
+                    ui.label(RichText::new("Liked Songs").font(bold(32.0)));
+                    let n = self.lib.liked.len();
+                    ui.label(RichText::new(format!("{n} {}  ·  stored on this PC", if n == 1 { "song" } else { "songs" })).color(MUTED));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if n > 0 {
+                            if self.pill(ui, "Play", true).clicked() {
+                                self.push(Act::PlayList(self.lib.liked.clone(), 0));
+                            }
+                            if self.pill(ui, "Shuffle", false).clicked() {
+                                let mut v = self.lib.liked.clone();
+                                shuffle_vec(&mut v);
+                                self.push(Act::PlayList(v, 0));
+                            }
+                        }
+                    });
+                });
             });
-            ui.add_space(12.0);
+            ui.add_space(16.0);
             if self.lib.liked.is_empty() {
                 ui.label(RichText::new("Tap the ♥ on any song and it lands here.").color(MUTED));
             } else {
@@ -1701,7 +1744,7 @@ impl App {
                     if te.changed() {
                         self.push(Act::RenamePlaylist(id.to_string(), name));
                     }
-                    ui.label(RichText::new(format!("{} songs  ·  stored on this PC", pl.tracks.len())).color(MUTED));
+                    ui.label(RichText::new(format!("{} {}  ·  stored on this PC", pl.tracks.len(), if pl.tracks.len() == 1 { "song" } else { "songs" })).color(MUTED));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if !pl.tracks.is_empty() {
