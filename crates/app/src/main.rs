@@ -214,6 +214,20 @@ pub struct App {
     pub page_anim: Cell<(u64, f64)>,
     /// (id of the song that is current, time it became current) for the track-change animations.
     track_anim: RefCell<(String, f64)>,
+    beat_state: Cell<Beat>,
+}
+
+/// Follows the music's bass so visuals can pulse with it.
+#[derive(Clone, Copy, Default)]
+pub struct Beat {
+    /// slow "loudest bass lately", so quiet and loud songs both fill the range
+    reff: f32,
+    /// short average of the bass; the bass jumping above it is a hit
+    avg: f32,
+    /// 0..1, jumps up on a hit and falls away over ~0.3 s
+    pub env: f32,
+    /// time (seconds, egui clock) of the last strong hit
+    pub last_hit: f64,
 }
 
 impl App {
@@ -290,6 +304,7 @@ impl App {
             import_note: None,
             page_anim: Cell::new((0, 0.0)),
             track_anim: RefCell::new((String::new(), 0.0)),
+            beat_state: Cell::new(Beat::default()),
         };
         app.apply_audio_settings();
         app.restore_playback();
@@ -518,6 +533,34 @@ impl App {
             ctx.request_repaint();
         }
         t
+    }
+
+    /// Beat envelope for this frame. Call once per frame. With the native player it follows the
+    /// real audio; the web-player fallback gives us no audio, so it just breathes.
+    pub fn beat(&self, ctx: &egui::Context) -> Beat {
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.1);
+        let now = ctx.input(|i| i.time);
+        let mut b = self.beat_state.get();
+        let playing = self.p_state() == PlayState::Playing;
+        let mut punch = 0.0;
+        let target = if !playing {
+            0.0
+        } else if self.web_on {
+            0.25 + 0.2 * (now as f32 * 2.0).sin()
+        } else {
+            let (bass, _all) = self.player.levels();
+            b.reff = (b.reff * (1.0 - dt * 0.15)).max(bass).max(0.03);
+            let level = (bass / b.reff).clamp(0.0, 1.0);
+            b.avg += (bass - b.avg) * (dt * 6.0).min(1.0);
+            punch = ((bass - b.avg) / b.reff * 3.0).clamp(0.0, 1.0);
+            (level * level * 0.55 + punch * 0.9).clamp(0.0, 1.0)
+        };
+        b.env = if target > b.env { target } else { (b.env - dt * 3.2).max(target) };
+        if punch > 0.45 && now - b.last_hit > 0.3 {
+            b.last_hit = now;
+        }
+        self.beat_state.set(b);
+        b
     }
 
     pub fn apply_audio_settings(&self) {

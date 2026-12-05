@@ -95,21 +95,73 @@ pub fn quad_gradient(painter: &Painter, rect: Rect, tl: Color32, tr: Color32, br
     painter.add(epaint::Shape::mesh(mesh));
 }
 
-/// Smooth glow around a rounded rectangle (many faint layers, so no visible banding).
-pub fn paint_glow(painter: &Painter, rect: Rect, radius: u8, spread: f32, color: Color32, peak: u8) {
-    let n = 22;
-    for i in (1..=n).rev() {
-        let f = i as f32 / n as f32;
-        let a = (peak as f32 * (1.0 - f).powi(2) * 0.06).clamp(0.0, 255.0) as u8;
-        if a == 0 {
-            continue;
-        }
-        let ex = spread * f;
-        painter.rect_filled(
-            rect.expand(ex),
-            CornerRadius::same(radius.saturating_add(ex as u8)),
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a),
+/// Soft light around a rounded square, built as one mesh whose colour fades smoothly to nothing:
+/// no banding, no hard edge, and it adds light instead of washing the background to white.
+/// `reach` is how far it spreads (px), `intensity` 0..1.
+pub fn paint_aura(painter: &Painter, rect: Rect, color: Color32, reach: f32, intensity: f32) {
+    if intensity <= 0.003 || reach < 1.0 {
+        return;
+    }
+    // Rings run from just under the cover's edge out to `reach`, packed closer near the cover
+    // where the light changes fastest; brightness falls off smoothly (cubic) to nothing.
+    const N: usize = 12;
+    let rings: Vec<(f32, f32)> = (0..=N)
+        .map(|k| {
+            if k == 0 {
+                (-10.0, 1.0)
+            } else {
+                let f = (k as f32 / N as f32).powf(1.6);
+                (f, (1.0 - f).powi(3))
+            }
+        })
+        .collect();
+    const SEG: usize = 80;
+    let mut mesh = epaint::Mesh::default();
+    let c = rect.center();
+    let (hw, hh) = (rect.width() * 0.5, rect.height() * 0.5);
+    for (k, (d, lum)) in rings.iter().enumerate() {
+        let dist = if k == 0 { *d } else { d * reach };
+        // squarish next to the cover, rounder further out
+        let n = 5.0 - 2.4 * (dist.max(0.0) / reach).min(1.0);
+        let i = (intensity * lum).clamp(0.0, 1.0);
+        let col = Color32::from_rgba_premultiplied(
+            (color.r() as f32 * i * 0.6) as u8,
+            (color.g() as f32 * i * 0.6) as u8,
+            (color.b() as f32 * i * 0.6) as u8,
+            (i * 70.0) as u8,
         );
+        for j in 0..SEG {
+            let a = j as f32 / SEG as f32 * std::f32::consts::TAU;
+            let (sn, cs) = a.sin_cos();
+            let x = cs.signum() * cs.abs().powf(2.0 / n);
+            let y = sn.signum() * sn.abs().powf(2.0 / n);
+            mesh.colored_vertex(c + vec2(x * (hw + dist), y * (hh + dist)), col);
+        }
+    }
+    for k in 0..rings.len() - 1 {
+        let (a0, b0) = (k * SEG, (k + 1) * SEG);
+        for j in 0..SEG {
+            let j2 = (j + 1) % SEG;
+            let (p, q, r, t) = ((a0 + j) as u32, (a0 + j2) as u32, (b0 + j) as u32, (b0 + j2) as u32);
+            mesh.add_triangle(p, q, r);
+            mesh.add_triangle(q, t, r);
+        }
+    }
+    painter.add(epaint::Shape::mesh(mesh));
+}
+
+/// A cover colour that works as light: saturated, bright, and never the glaring white of a grey cover.
+/// Returns the colour and how strongly it may be used (0.55 for near-grey covers).
+pub fn aura_color(c: Color32) -> (Color32, f32) {
+    let (r, g, b) = (c.r() as f32, c.g() as f32, c.b() as f32);
+    let mx = r.max(g).max(b).max(1.0);
+    let mn = r.min(g).min(b);
+    let sat = (mx - mn) / mx;
+    let k = 235.0 / mx;
+    if sat < 0.15 {
+        (Color32::from_rgb(170, 185, 215), 0.55) // cool neutral for black/white/grey art
+    } else {
+        (Color32::from_rgb((r * k).min(255.0) as u8, (g * k).min(255.0) as u8, (b * k).min(255.0) as u8), 1.0)
     }
 }
 

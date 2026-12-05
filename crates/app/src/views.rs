@@ -2413,18 +2413,26 @@ impl App {
                 let play_t = ui.ctx().animate_bool_with_time(egui::Id::new("np-art-play"), self.play_state() == PlayState::Playing, 0.45);
                 let tt = self.track_t(ui.ctx());
                 let spring = 0.88 + 0.12 * tt + 0.03 * (tt * std::f32::consts::PI).sin();
-                let art_r = Rect::from_center_size(slot.center(), slot.size() * (0.93 + 0.07 * ease_out(play_t)) * spring);
+                let beat = self.beat(ui.ctx());
+                let art_r = Rect::from_center_size(slot.center(), slot.size() * (0.93 + 0.07 * ease_out(play_t)) * spring * (1.0 + 0.02 * beat.env));
                 let mut art_ui = ui.new_child(UiBuilder::new().max_rect(slot));
                 art_ui.set_opacity(0.1 + 0.9 * tt);
-                // Soft glow in the cover's colour that breathes gently while music plays.
-                let glow = self.now_vivid().unwrap_or(Color32::from_rgb(120, 120, 130));
-                let t = ui.input(|i| i.time) as f32;
-                let breathe = if self.play_state() == PlayState::Playing { 0.5 + 0.5 * (t * 1.6).sin() } else { 0.5 };
-                paint_glow(art_ui.painter(), art_r, 18, 110.0 * (0.92 + 0.16 * breathe) * (0.7 + 0.3 * play_t), glow, 230);
-                paint_shadow(art_ui.painter(), art_r, 14, 14.0, Color32::from_black_alpha(140));
+                // Light that pulses with the bass: a wide, faint wash behind everything, a tighter
+                // aura hugging the cover, and a ring that ripples out on each strong hit.
+                let (glow, strength) = aura_color(self.now_vivid().unwrap_or(Color32::from_rgb(120, 120, 130)));
+                let live = (0.35 + 0.65 * play_t) * strength;
+                let p = art_ui.painter();
+                paint_aura(p, art_r.expand(30.0), glow, art_size * 1.25, live * (0.10 + 0.20 * beat.env));
+                paint_aura(p, art_r, glow, art_size * (0.16 + 0.20 * beat.env), live * (0.50 + 0.50 * beat.env));
+                let age = (ui.input(|i| i.time) - beat.last_hit) as f32 / 0.8;
+                if (0.0..1.0).contains(&age) && play_t > 0.5 {
+                    let d = art_size * 0.22 * ease_out(age);
+                    p.rect_stroke(art_r.expand(d), CornerRadius::same(14 + d as u8), Stroke::new(2.0_f32 * (1.0 - age), with_alpha(glow, ((1.0 - age) * 110.0 * strength) as u8)), egui::StrokeKind::Outside);
+                }
+                paint_shadow(art_ui.painter(), art_r, 14, 14.0, Color32::from_black_alpha(120));
                 self.paint_art_at(&art_ui, art_r, now.thumb.as_deref(), 14);
-                if self.play_state() == PlayState::Playing {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                if self.play_state() == PlayState::Playing || beat.env > 0.01 {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
                 }
             });
             ui.add_space(18.0);

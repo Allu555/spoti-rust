@@ -87,6 +87,9 @@ struct Shared {
     eq_on: AtomicBool,
     eq_gains: [AtomicU32; EQ_BANDS],
     eq_gen: AtomicU32,
+    /// Loudness of what is being played right now (f32 bits): the bass band, and everything.
+    lvl_bass: AtomicU32,
+    lvl_full: AtomicU32,
 }
 
 impl Shared {
@@ -108,6 +111,8 @@ impl Shared {
             eq_on: AtomicBool::new(false),
             eq_gains: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
             eq_gen: AtomicU32::new(1),
+            lvl_bass: AtomicU32::new(0),
+            lvl_full: AtomicU32::new(0),
         }
     }
     fn set_state(&self, s: State) {
@@ -202,6 +207,14 @@ impl Player {
     pub fn duration(&self) -> f64 {
         self.shared.duration_ms.load(Ordering::Relaxed) as f64 / 1000.0
     }
+    /// Loudness of the audio being output right now, `(bass, overall)`, as RMS 0..1. Decays when
+    /// nothing plays. Meant for visuals that follow the beat.
+    pub fn levels(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.shared.lvl_bass.load(Ordering::Relaxed)),
+            f32::from_bits(self.shared.lvl_full.load(Ordering::Relaxed)),
+        )
+    }
     /// Sample rate of the output device (Hz).
     pub fn device_rate(&self) -> u32 {
         self.shared.dev_rate.load(Ordering::Relaxed)
@@ -278,6 +291,9 @@ struct Eq {
     preamp: f32,
     seen_gen: u32,
     on: bool,
+    /// one-pole low-pass (~150 Hz) used to measure the bass
+    lp: f32,
+    lp_a: f32,
 }
 
 impl Eq {
@@ -291,6 +307,8 @@ impl Eq {
             preamp: 1.0,
             seen_gen: 0,
             on: false,
+            lp: 0.0,
+            lp_a: 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / rate).exp(),
         }
     }
 
@@ -355,6 +373,7 @@ fn fill(shared: &Shared, out: &mut [f32], channels: usize, gain: &mut f32, step:
     eq.refresh(shared);
     let mut guard = shared.ring.lock().unwrap();
     let ring = &mut *guard;
+    let (mut sum_b, mut sum_f, mut n_f) = (0.0f32, 0.0f32, 0u32);
     for frame in out.chunks_mut(channels) {
         *gain += (target - *gain).clamp(-step, step);
         if paused && *gain == 0.0 {
@@ -385,10 +404,21 @@ fn fill(shared: &Shared, out: &mut [f32], channels: usize, gain: &mut f32, step:
         } else {
             continue;
         }
+        // level meter (before volume and EQ, so the visuals don't die when you turn it down)
+        let mono = frame.iter().sum::<f32>() / channels as f32;
+        eq.lp += eq.lp_a * (mono - eq.lp);
+        sum_b += eq.lp * eq.lp;
+        sum_f += mono * mono;
+        n_f += 1;
         eq.process(frame);
         for s in frame.iter_mut() {
             *s = (*s * *gain).clamp(-1.0, 1.0);
         }
+    }
+    let (new_b, new_f) = if n_f > 0 { ((sum_b / n_f as f32).sqrt(), (sum_f / n_f as f32).sqrt()) } else { (0.0, 0.0) };
+    for (slot, new) in [(&shared.lvl_bass, new_b), (&shared.lvl_full, new_f)] {
+        let prev = f32::from_bits(slot.load(Ordering::Relaxed));
+        slot.store(new.max(prev * 0.85).to_bits(), Ordering::Relaxed);
     }
     if ring.done && ring.buf.is_empty() && shared.loaded.load(Ordering::Relaxed) && shared.state() == State::Playing {
         shared.set_state(State::Ended);
