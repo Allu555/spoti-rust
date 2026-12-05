@@ -210,6 +210,8 @@ pub struct App {
     xfade: bool,
     pub importing: bool,
     pub import_note: Option<Result<String, String>>,
+    /// (hash of the current route, time it was entered) for the page transition.
+    pub page_anim: Cell<(u64, f64)>,
 }
 
 impl App {
@@ -284,6 +286,7 @@ impl App {
             xfade: false,
             importing: false,
             import_note: None,
+            page_anim: Cell::new((0, 0.0)),
         };
         app.apply_audio_settings();
         app.restore_playback();

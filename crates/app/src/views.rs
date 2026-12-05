@@ -63,7 +63,28 @@ impl App {
             self.lyrics_panel(ctx);
         }
         self.top_bar(ctx);
+        // page transition: fade in and rise a few pixels whenever the route changes
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            format!("{:?}", self.route).hash(&mut h);
+            h.finish()
+        };
+        let now_t = ctx.input(|i| i.time);
+        let (last_key, started) = self.page_anim.get();
+        let started = if last_key != key {
+            self.page_anim.set((key, now_t));
+            now_t
+        } else {
+            started
+        };
+        let p_t = ease_out(((now_t - started) / 0.30) as f32);
+        if p_t < 1.0 {
+            ctx.request_repaint();
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ctx, |ui| {
+            ui.set_opacity(0.0_f32.max(p_t));
+            ui.add_space((1.0 - p_t) * 18.0);
             match self.route.clone() {
                 Route::Home => self.page_home(ui),
                 Route::Browse => self.page_browse(ui),
@@ -221,32 +242,45 @@ impl App {
     fn nav_item(&self, ui: &mut Ui, label: &str, icon: NavIcon, active: bool) -> bool {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
         let hover_t = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
-        if active {
-            ui.painter().rect_filled(rect, CornerRadius::same(8), ELEV);
-        } else if hover_t > 0.01 {
-            ui.painter().rect_filled(rect, CornerRadius::same(9), with_alpha(ELEV, (hover_t * 210.0) as u8));
+        let act_t = ui.ctx().animate_bool_with_time(resp.id.with("act"), active, 0.22);
+        let press = ui.ctx().animate_bool_with_time(resp.id.with("press"), resp.is_pointer_button_down_on(), 0.08);
+        if act_t > 0.01 {
+            ui.painter().rect_filled(rect, CornerRadius::same(8), with_alpha(ELEV, (act_t * 255.0) as u8));
+            // a little marker that grows in beside the active page
+            let bar = Rect::from_center_size(Pos2::new(rect.left() + 5.0, rect.center().y), vec2(3.0, 16.0 * act_t));
+            ui.painter().rect_filled(bar, CornerRadius::same(2), with_alpha(Color32::WHITE, (act_t * 220.0) as u8));
         }
+        if hover_t > 0.01 && act_t < 0.99 {
+            ui.painter().rect_filled(rect, CornerRadius::same(9), with_alpha(ELEV, (hover_t * (1.0 - act_t) * 210.0) as u8));
+        }
+        // icons grow a touch on hover and squeeze while pressed
+        let sc = 1.0 + 0.16 * hover_t - 0.14 * press;
 
-        let icon_col = if matches!(icon, NavIcon::Collection) { MUTED } else { SIDE_ICON };
-        let ic = Pos2::new(rect.left() + 22.0, rect.center().y);
+        let base_col = if matches!(icon, NavIcon::Collection) { MUTED } else { SIDE_ICON };
+        let icon_col = mix(base_col, Color32::WHITE, act_t * 0.35 + hover_t * 0.2);
+        let ic = Pos2::new(rect.left() + 22.0, rect.center().y - hover_t * 0.8);
         match icon {
-            NavIcon::Search => icon_search(ui.painter(), ic, 7.0, icon_col),
-            NavIcon::Home => icon_home(ui.painter(), ic, 7.5, icon_col),
-            NavIcon::Browse => icon_browse(ui.painter(), ic, 7.5, icon_col),
-            NavIcon::Library => icon_library(ui.painter(), ic, 7.5, icon_col),
-            NavIcon::Queue => icon_queue(ui.painter(), ic, 7.5, icon_col),
-            NavIcon::Settings => icon_settings(ui.painter(), ic, 7.5, icon_col),
+            NavIcon::Search => icon_search(ui.painter(), ic, 7.0 * sc, icon_col),
+            NavIcon::Home => icon_home(ui.painter(), ic, 7.5 * sc, icon_col),
+            NavIcon::Browse => icon_browse(ui.painter(), ic, 7.5 * sc, icon_col),
+            NavIcon::Library => icon_library(ui.painter(), ic, 7.5 * sc, icon_col),
+            NavIcon::Queue => icon_queue(ui.painter(), ic, 7.5 * sc, icon_col),
+            NavIcon::Settings => icon_settings(ui.painter(), ic, 7.5 * sc, icon_col),
             NavIcon::Collection => {
-                ui.painter().circle_filled(ic, 3.2, icon_col);
+                ui.painter().circle_filled(ic, 3.2 * sc, icon_col);
             }
             NavIcon::Add => {
                 let st = Stroke::new(1.8_f32, icon_col);
-                ui.painter().line_segment([ic - vec2(6.0, 0.0), ic + vec2(6.0, 0.0)], st);
-                ui.painter().line_segment([ic - vec2(0.0, 6.0), ic + vec2(0.0, 6.0)], st);
+                let h = 6.0 * sc;
+                // the plus turns a quarter as you hover it
+                let a = hover_t * std::f32::consts::FRAC_PI_2;
+                let (dx, dy) = (vec2(a.cos(), a.sin()) * h, vec2(-a.sin(), a.cos()) * h);
+                ui.painter().line_segment([ic - dx, ic + dx], st);
+                ui.painter().line_segment([ic - dy, ic + dy], st);
             }
         }
 
-        let text_col = if active { Color32::WHITE } else { mix(Color32::from_rgb(225, 225, 228), Color32::WHITE, hover_t) };
+        let text_col = mix(Color32::from_rgb(225, 225, 228), Color32::WHITE, hover_t.max(act_t));
         let font = if active { bold(14.5) } else { FontId::proportional(14.5) };
         let text = self.elide(ui, label, font.clone(), rect.width() - 48.0);
         ui.painter().text(rect.left_center() + vec2(38.0, 0.0), Align2::LEFT_CENTER, text, font, text_col);
@@ -506,9 +540,10 @@ impl App {
                 if ht > 0.01 {
                     ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
                 }
-                icon_shuffle(ui.painter(), r.center(), 8.0, if self.lib.shuffle { ACCENT } else { mix(MUTED, TEXT, ht) });
-                if self.lib.shuffle {
-                    ui.painter().circle_filled(r.center() + vec2(0.0, 14.0), 2.0, ACCENT);
+                let (on_t, bump) = toggle_anim(ui.ctx(), resp.id.with("on"), self.lib.shuffle, 0.25);
+                icon_shuffle(ui.painter(), r.center(), 8.0 * (1.0 + 0.3 * bump), mix(mix(MUTED, TEXT, ht), ACCENT, on_t));
+                if on_t > 0.02 {
+                    ui.painter().circle_filled(r.center() + vec2(0.0, 14.0), 2.0 * on_t, ACCENT);
                 }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::ToggleShuffle);
@@ -535,10 +570,9 @@ impl App {
                 }
                 if self.loading {
                     egui::Spinner::new().color(Color32::WHITE).paint_at(ui, Rect::from_center_size(r.center(), vec2(18.0, 18.0)));
-                } else if playing {
-                    icon_pause(ui.painter(), r.center(), 9.0, Color32::WHITE);
                 } else {
-                    icon_play(ui.painter(), r.center(), 10.0, Color32::WHITE);
+                    let (pt, _) = toggle_anim(ui.ctx(), resp.id.with("pp"), playing, 0.22);
+                    icon_play_pause(ui.painter(), r.center(), 9.5 * (if pressed { 0.88 } else { 1.0 }), Color32::WHITE, pt);
                 }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Toggle);
@@ -561,9 +595,10 @@ impl App {
                 if ht > 0.01 {
                     ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
                 }
-                icon_repeat(ui.painter(), r.center(), 8.0, if self.lib.repeat > 0 { ACCENT } else { mix(MUTED, TEXT, ht) }, self.lib.repeat == 2);
-                if self.lib.repeat > 0 {
-                    ui.painter().circle_filled(r.center() + vec2(0.0, 14.0), 2.0, ACCENT);
+                let (on_t, bump) = toggle_anim(ui.ctx(), resp.id.with("on"), self.lib.repeat > 0, 0.25);
+                icon_repeat(ui.painter(), r.center(), 8.0 * (1.0 + 0.3 * bump), mix(mix(MUTED, TEXT, ht), ACCENT, on_t), self.lib.repeat == 2);
+                if on_t > 0.02 {
+                    ui.painter().circle_filled(r.center() + vec2(0.0, 14.0), 2.0 * on_t, ACCENT);
                 }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::CycleRepeat);
@@ -664,6 +699,8 @@ impl App {
         let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x) + 26.0;
         let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
         let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+        let pr = ui.ctx().animate_bool_with_time(resp.id.with("press"), resp.is_pointer_button_down_on(), 0.07);
+        let r = r.expand(ht * 1.0 - pr * 1.5);
         let bg = if active { mix(ACCENT, ACCENT_HI, ht * 0.5) } else { mix(ELEV, HOVER, ht) };
         if active {
             paint_shadow(ui.painter(), r, 14, 4.0, with_alpha(Color32::BLACK, 70));
@@ -682,7 +719,7 @@ impl App {
     fn heart_button(&self, ui: &mut Ui, item: &Item) {
         let liked = self.lib.is_liked(&item.id);
         let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-        icon_heart(ui.painter(), r.center(), 6.5, if liked { ACCENT } else if resp.hovered() { TEXT } else { MUTED }, liked);
+        heart_anim(ui, resp.id, r.center(), 6.5, liked, ACCENT, if resp.hovered() { TEXT } else { MUTED });
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.push(Act::ToggleLike(item.clone()));
         }
@@ -732,6 +769,8 @@ impl App {
         let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x) + 42.0;
         let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
         let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+        let pr = ui.ctx().animate_bool_with_time(resp.id.with("press"), resp.is_pointer_button_down_on(), 0.07);
+        let r = r.expand(ht * 1.2 - pr * 2.0);
         let bg = if primary { mix(ACCENT, ACCENT_HI, ht) } else { mix(ELEV, HOVER, ht) };
         if primary {
             paint_shadow(ui.painter(), r, 9, 6.0 + ht * 2.0, with_alpha(Color32::BLACK, (70.0 + ht * 30.0) as u8));
@@ -1108,8 +1147,8 @@ impl App {
             let heart_rect = Rect::from_center_size(Pos2::new(rect.right() - right_pad - dur_w - 8.0, rect.center().y), vec2(28.0, 28.0));
             let liked = self.lib.is_liked(&item.id);
             let hresp = ui.interact(heart_rect, ui.id().with(("heart", key, i)), Sense::click());
-            if liked || resp.hovered() {
-                icon_heart(ui.painter(), heart_rect.center(), 6.0, if liked { ACCENT } else if hresp.hovered() { TEXT } else { MUTED }, liked);
+            if liked || resp.hovered() || ui.ctx().is_being_dragged(hresp.id) || ui.ctx().animate_bool_with_time(hresp.id.with("seen"), liked, 0.3) > 0.01 {
+                heart_anim(ui, hresp.id, heart_rect.center(), 6.0, liked, ACCENT, if hresp.hovered() { TEXT } else { MUTED });
             }
             if hresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 self.push(Act::ToggleLike(item.clone()));
@@ -2395,7 +2434,7 @@ impl App {
                     let liked = self.lib.is_liked(&now.id);
                     let (hr, hresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
                     ui.painter().circle_filled(hr.center(), 16.0, Color32::from_white_alpha(if hresp.hovered() { 45 } else { 24 }));
-                    icon_heart(ui.painter(), hr.center(), 6.2, if liked { ACCENT_HI } else { Color32::WHITE }, liked);
+                    heart_anim(ui, hresp.id, hr.center(), 6.2, liked, ACCENT_HI, Color32::WHITE);
                     if hresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         self.push(Act::ToggleLike(now.clone()));
                     }
@@ -2487,10 +2526,9 @@ impl App {
                 }
                 if self.loading {
                     egui::Spinner::new().color(Color32::WHITE).paint_at(ui, Rect::from_center_size(r.center(), vec2(22.0, 22.0)));
-                } else if playing {
-                    icon_pause(ui.painter(), r.center(), 10.5, Color32::WHITE);
                 } else {
-                    icon_play(ui.painter(), r.center(), 11.5, Color32::WHITE);
+                    let (pt, _) = toggle_anim(ui.ctx(), resp.id.with("pp"), playing, 0.22);
+                    icon_play_pause(ui.painter(), r.center(), 11.0, Color32::WHITE, pt);
                 }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Toggle);

@@ -444,3 +444,55 @@ pub fn install_fonts(ctx: &egui::Context) {
 pub fn bold(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name("bold".into()))
 }
+
+// ───────────────────────────── animation helpers ─────────────────────────────
+
+/// A 0..1 value that eases toward `on`, plus a "bump" (0 at rest, 1 mid-flight) for a springy
+/// scale. egui snaps to the target the first time it sees an id, so nothing animates on page load.
+pub fn toggle_anim(ctx: &egui::Context, id: egui::Id, on: bool, secs: f32) -> (f32, f32) {
+    let t = ctx.animate_bool_with_time(id, on, secs);
+    (t, (t * std::f32::consts::PI).sin())
+}
+
+pub fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// Play ⇄ pause: the triangle splits into two bars (and back) instead of swapping.
+pub fn icon_play_pause(p: &Painter, c: Pos2, s: f32, color: Color32, t: f32) {
+    // Each shape is two quads; play = triangle cut at x = 0.1, pause = two bars.
+    let play: [[(f32, f32); 4]; 2] = [
+        [(-0.7, -1.0), (0.1, -0.5), (0.1, 0.5), (-0.7, 1.0)],
+        [(0.1, -0.5), (0.9, 0.0), (0.9, 0.0), (0.1, 0.5)],
+    ];
+    let pause: [[(f32, f32); 4]; 2] = [
+        [(-0.8, -1.0), (-0.2, -1.0), (-0.2, 1.0), (-0.8, 1.0)],
+        [(0.2, -1.0), (0.8, -1.0), (0.8, 1.0), (0.2, 1.0)],
+    ];
+    let t = ease_out(t);
+    let nudge = (1.0 - t) * s * 0.1; // the triangle's centre of mass sits a little right
+    for q in 0..2 {
+        let pts: Vec<Pos2> = (0..4)
+            .map(|i| {
+                let (ax, ay) = play[q][i];
+                let (bx, by) = pause[q][i];
+                c + vec2((ax + (bx - ax) * t) * s + nudge, (ay + (by - ay) * t) * s)
+            })
+            .collect();
+        p.add(epaint::PathShape::convex_polygon(pts, color, Stroke::NONE));
+    }
+}
+
+/// A heart that pops when toggled and throws a few sparks when it becomes liked.
+pub fn heart_anim(ui: &egui::Ui, id: egui::Id, c: Pos2, s: f32, liked: bool, on: Color32, off: Color32) {
+    let (t, bump) = toggle_anim(ui.ctx(), id.with("heart"), liked, 0.3);
+    let p = ui.painter();
+    icon_heart(p, c, s * (1.0 + 0.45 * bump), mix(off, on, t), t > 0.4);
+    if liked && t < 0.97 {
+        for k in 0..6 {
+            let a = k as f32 / 6.0 * std::f32::consts::TAU + 0.4;
+            let r = s * (1.1 + 1.9 * ease_out(t));
+            p.circle_filled(c + vec2(a.cos(), a.sin()) * r, 1.8 * (1.0 - t) + 0.5, with_alpha(on, ((1.0 - t) * 230.0) as u8));
+        }
+    }
+}
