@@ -54,6 +54,8 @@ impl App {
             self.now_playing_view(ctx);
             return;
         }
+        // rests at 0 while Now Playing is closed, so opening it eases from 0 to 1
+        ctx.animate_bool_with_time(egui::Id::new("np-open"), false, 0.01);
         self.side_panel(ctx);
         self.player_bar(ctx);
         if let Some(e) = &self.error {
@@ -265,7 +267,7 @@ impl App {
             NavIcon::Browse => icon_browse(ui.painter(), ic, 7.5 * sc, icon_col),
             NavIcon::Library => icon_library(ui.painter(), ic, 7.5 * sc, icon_col),
             NavIcon::Queue => icon_queue(ui.painter(), ic, 7.5 * sc, icon_col),
-            NavIcon::Settings => icon_settings(ui.painter(), ic, 7.5 * sc, icon_col),
+            NavIcon::Settings => icon_settings_rot(ui.painter(), ic, 7.5 * sc, icon_col, ease_out(hover_t) * std::f32::consts::FRAC_PI_3),
             NavIcon::Collection => {
                 ui.painter().circle_filled(ic, 3.2 * sc, icon_col);
             }
@@ -297,11 +299,13 @@ impl App {
                     let can_fwd = !self.fwd_is_empty();
                     for (right, enabled) in [(false, can_back), (true, can_fwd)] {
                         let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                        let ht = if enabled { ui.ctx().animate_bool_responsive(resp.id, resp.hovered()) } else { 0.0 };
-                        if ht > 0.01 {
-                            ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 200.0) as u8));
+                        let f = if enabled { fx(ui, &resp) } else { Fx { h: 0.0, p: 0.0, sc: 1.0 } };
+                        if enabled {
+                            halo(ui, &resp, &f, r.center(), 16.0, with_alpha(HOVER, 200));
                         }
-                        icon_back(ui.painter(), r.center(), 6.5, if enabled { mix(MUTED, Color32::WHITE, ht) } else { Color32::from_rgb(70, 70, 72) }, right);
+                        // the arrow leans the way it points
+                        let lean = vec2(if right { 2.5 } else { -2.5 } * f.h, 0.0);
+                        icon_back(ui.painter(), r.center() + lean, 6.5 * f.sc, if enabled { mix(MUTED, Color32::WHITE, f.h) } else { Color32::from_rgb(70, 70, 72) }, right);
                         if enabled && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             self.push(if right { Act::Forward } else { Act::Back });
                         }
@@ -330,7 +334,7 @@ impl App {
             ui.set_width(width - 28.0);
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                icon_search(ui.painter(), r.center(), 7.0, mix(MUTED, Color32::WHITE, focus_t));
+                icon_search(ui.painter(), r.center(), 7.0 * (1.0 + 0.15 * focus_t), mix(MUTED, Color32::WHITE, focus_t));
                 let mut text = self.search_text.borrow_mut();
                 let is_empty = text.is_empty();
                 let resp = ui.add(
@@ -353,12 +357,7 @@ impl App {
                     submit = Some(text.trim().to_string());
                 }
                 if !is_empty {
-                    let (cr, cresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                    if cresp.hovered() {
-                        ui.painter().circle_filled(cr.center(), 9.0, HOVER);
-                    }
-                    icon_close(ui.painter(), cr.center(), 4.2, if cresp.hovered() { TEXT } else { MUTED });
-                    if cresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    if self.close_button(ui, 18.0, 4.2, HOVER, MUTED, TEXT) {
                         text.clear();
                         self.suggestions.borrow_mut().clear();
                     }
@@ -438,15 +437,17 @@ impl App {
                 // left: now playing
                 let left = Rect::from_min_size(full.min, vec2(left_w, full.height()));
                 ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
+                    ui.set_opacity(0.15 + 0.85 * self.track_t(ui.ctx()));
                     ui.horizontal_centered(|ui| {
                         if let Some(n) = &self.now {
                             let (art_r, _) = ui.allocate_exact_size(vec2(62.0, 62.0), Sense::click());
                             paint_shadow(ui.painter(), art_r, 8, 5.0, Color32::from_black_alpha(120));
                             self.paint_art_at(ui, art_r, n.thumb.as_deref(), 8);
                             let art_resp = ui.interact(art_r, ui.id().with("now_art"), Sense::click());
-                            if art_resp.hovered() {
-                                ui.painter().rect_filled(art_r, CornerRadius::same(8), Color32::from_black_alpha(120));
-                                icon_expand(ui.painter(), art_r.center(), 8.0, Color32::WHITE, false);
+                            let af = fx(ui, &art_resp);
+                            if af.h > 0.01 {
+                                ui.painter().rect_filled(art_r, CornerRadius::same(8), Color32::from_black_alpha((120.0 * af.h) as u8));
+                                icon_expand(ui.painter(), art_r.center(), 8.0 * (0.75 + 0.25 * af.h), with_alpha(Color32::WHITE, (255.0 * af.h) as u8), false);
                             }
                             if art_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 self.push(Act::ToggleNowPlaying);
@@ -489,28 +490,29 @@ impl App {
                             }
                             self.slider_paint(ui, r, vol as f64, resp.hovered() || resp.dragged(), resp.id);
                             let (ir, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                            icon_volume(ui.painter(), ir.center(), 7.0, MUTED, vol);
+                            let vf = fx(ui, &resp);
+                            icon_volume(ui.painter(), ir.center(), 7.0 * (1.0 + 0.14 * vf.h), mix(MUTED, TEXT, vf.h), vol);
                             ui.add_space(6.0);
                             if self.now.is_some() {
-                                let (er, eresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                                if eresp.hovered() {
-                                    ui.painter().circle_filled(er.center(), 14.0, ELEV);
-                                }
-                                icon_expand(ui.painter(), er.center(), 6.0, if eresp.hovered() { TEXT } else { MUTED }, false);
-                                if eresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                let eresp = self.icon_button(ui, vec2(28.0, 28.0), 14.0, with_alpha(ELEV, 255), |p, c, f| {
+                                    icon_expand(p, c, 6.0 * f.sc, mix(MUTED, TEXT, f.h), false);
+                                });
+                                if eresp.clicked() {
                                     self.push(Act::ToggleNowPlaying);
                                 }
                             }
                             for (kind, active) in [(1, self.route == Route::Queue), (0, self.show_lyrics.get())] {
                                 let (br, bresp) = ui.allocate_exact_size(vec2(32.0, 30.0), Sense::click());
-                                if active || bresp.hovered() {
-                                    ui.painter().rect_filled(br, CornerRadius::same(8), if active { HOVER } else { ELEV });
-                                }
-                                let col = if active { Color32::WHITE } else { mix(MUTED, Color32::WHITE, bresp.hovered() as u8 as f32) };
+                                let f = fx(ui, &bresp);
+                                let (at, bump) = toggle_anim(ui.ctx(), bresp.id.with("on"), active, 0.2);
+                                plate(ui, &bresp, &f, br, 8, with_alpha(ELEV, 255), with_alpha(HOVER, 255), at);
+                                let col = mix(mix(MUTED, Color32::WHITE, f.h), Color32::WHITE, at);
+                                let ic = br.center() - vec2(0.0, f.h);
+                                let sz = 7.5 * f.sc * (1.0 + 0.2 * bump);
                                 if kind == 1 {
-                                    icon_queue(ui.painter(), br.center(), 7.5, col);
+                                    icon_queue(ui.painter(), ic, sz, col);
                                 } else {
-                                    icon_lyrics_bubble(ui.painter(), br.center(), 7.5, col);
+                                    icon_lyrics_bubble(ui.painter(), ic, sz, col);
                                 }
                                 if bresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                     self.push(if kind == 1 { Act::Open(Route::Queue, None) } else { Act::ToggleLyrics });
@@ -536,12 +538,11 @@ impl App {
 
                 // shuffle
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
-                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
-                if ht > 0.01 {
-                    ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
-                }
+                let f = fx(ui, &resp);
+                halo(ui, &resp, &f, r.center(), 16.0, with_alpha(HOVER, 160));
+                let ht = f.h;
                 let (on_t, bump) = toggle_anim(ui.ctx(), resp.id.with("on"), self.lib.shuffle, 0.25);
-                icon_shuffle(ui.painter(), r.center(), 8.0 * (1.0 + 0.3 * bump), mix(mix(MUTED, TEXT, ht), ACCENT, on_t));
+                icon_shuffle(ui.painter(), r.center(), 8.0 * f.sc * (1.0 + 0.3 * bump), mix(mix(MUTED, TEXT, ht), ACCENT, on_t));
                 if on_t > 0.02 {
                     ui.painter().circle_filled(r.center() + vec2(0.0, 14.0), 2.0 * on_t, ACCENT);
                 }
@@ -551,11 +552,10 @@ impl App {
 
                 // prev
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
-                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
-                if ht > 0.01 {
-                    ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
-                }
-                icon_prev(ui.painter(), r.center(), 9.0, mix(TEXT, Color32::WHITE, ht));
+                let f = fx(ui, &resp);
+                halo(ui, &resp, &f, r.center(), 16.0, with_alpha(HOVER, 160));
+                let ht = f.h;
+                icon_prev(ui.painter(), r.center() + vec2(-3.0 * ht, 0.0), 9.0 * f.sc, mix(TEXT, Color32::WHITE, ht));
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Prev);
                 }
@@ -572,31 +572,30 @@ impl App {
                     egui::Spinner::new().color(Color32::WHITE).paint_at(ui, Rect::from_center_size(r.center(), vec2(18.0, 18.0)));
                 } else {
                     let (pt, _) = toggle_anim(ui.ctx(), resp.id.with("pp"), playing, 0.22);
-                    icon_play_pause(ui.painter(), r.center(), 9.5 * (if pressed { 0.88 } else { 1.0 }), Color32::WHITE, pt);
+                    icon_play_pause(ui.painter(), r.center(), 9.5 * (1.0 + 0.12 * ht) * (if pressed { 0.88 } else { 1.0 }), Color32::WHITE, pt);
                 }
+                ripple(ui, &resp, r.center(), 19.0);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Toggle);
                 }
 
                 // next
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
-                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
-                if ht > 0.01 {
-                    ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
-                }
-                icon_next(ui.painter(), r.center(), 9.0, mix(TEXT, Color32::WHITE, ht));
+                let f = fx(ui, &resp);
+                halo(ui, &resp, &f, r.center(), 16.0, with_alpha(HOVER, 160));
+                let ht = f.h;
+                icon_next(ui.painter(), r.center() + vec2(3.0 * ht, 0.0), 9.0 * f.sc, mix(TEXT, Color32::WHITE, ht));
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Next);
                 }
 
                 // repeat
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
-                let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
-                if ht > 0.01 {
-                    ui.painter().circle_filled(r.center(), 16.0, with_alpha(HOVER, (ht * 160.0) as u8));
-                }
+                let f = fx(ui, &resp);
+                halo(ui, &resp, &f, r.center(), 16.0, with_alpha(HOVER, 160));
+                let ht = f.h;
                 let (on_t, bump) = toggle_anim(ui.ctx(), resp.id.with("on"), self.lib.repeat > 0, 0.25);
-                icon_repeat(ui.painter(), r.center(), 8.0 * (1.0 + 0.3 * bump), mix(mix(MUTED, TEXT, ht), ACCENT, on_t), self.lib.repeat == 2);
+                icon_repeat(ui.painter(), r.center(), 8.0 * f.sc * (1.0 + 0.3 * bump), mix(mix(MUTED, TEXT, ht), ACCENT, on_t), self.lib.repeat == 2);
                 if on_t > 0.02 {
                     ui.painter().circle_filled(r.center() + vec2(0.0, 14.0), 2.0 * on_t, ACCENT);
                 }
@@ -716,9 +715,28 @@ impl App {
         resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 
+    /// A round icon button: hover halo, press squeeze, click ripple. `draw` paints the icon.
+    fn icon_button(&self, ui: &mut Ui, size: egui::Vec2, halo_r: f32, halo_col: Color32, draw: impl FnOnce(&egui::Painter, Pos2, &Fx)) -> egui::Response {
+        let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+        let f = fx(ui, &resp);
+        halo(ui, &resp, &f, r.center(), halo_r, halo_col);
+        draw(ui.painter(), r.center(), &f);
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    }
+
+    /// ✕ that turns a quarter as you hover it. True when clicked.
+    fn close_button(&self, ui: &mut Ui, box_px: f32, s: f32, halo_col: Color32, base: Color32, hot: Color32) -> bool {
+        self.icon_button(ui, vec2(box_px, box_px), box_px / 2.0, halo_col, |p, c, f| {
+            icon_close_rot(p, c, s * f.sc, mix(base, hot, f.h), f.h * std::f32::consts::FRAC_PI_2);
+        })
+        .clicked()
+    }
+
     fn heart_button(&self, ui: &mut Ui, item: &Item) {
         let liked = self.lib.is_liked(&item.id);
         let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+        let f = fx(ui, &resp);
+        halo(ui, &resp, &f, r.center(), 14.0, with_alpha(HOVER, 150));
         heart_anim(ui, resp.id, r.center(), 6.5, liked, ACCENT, if resp.hovered() { TEXT } else { MUTED });
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.push(Act::ToggleLike(item.clone()));
@@ -874,9 +892,12 @@ impl App {
             let hit = Rect::from_center_size(c, vec2(38.0, 38.0));
             let over = ui.input(|i| i.pointer.hover_pos()).map(|p| hit.contains(p)).unwrap_or(false);
             let btn_col = if over { ACCENT_HI } else { ACCENT };
-            ui.painter().circle_filled(c, 20.0, with_alpha(Color32::BLACK, (ht * 90.0) as u8));
-            ui.painter().circle_filled(c, 17.5, with_alpha(btn_col, (ht * 255.0) as u8));
-            icon_play(ui.painter(), c, 7.0, Color32::from_black_alpha((ht * 255.0) as u8));
+            // the button pops in with the hover, and swells again when the pointer is right on it
+            let over_t = ui.ctx().animate_bool_with_time(resp.id.with("play-over"), over, 0.12);
+            let k = (0.55 + 0.45 * ht) * (1.0 + 0.12 * over_t);
+            ui.painter().circle_filled(c, 20.0 * k, with_alpha(Color32::BLACK, (ht * 90.0) as u8));
+            ui.painter().circle_filled(c, 17.5 * k, with_alpha(btn_col, (ht * 255.0) as u8));
+            icon_play(ui.painter(), c, 7.0 * k, Color32::from_black_alpha((ht * 255.0) as u8));
             if over && resp.clicked() {
                 play_hit = true;
             }
@@ -989,8 +1010,10 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     for right in [true, false] {
                         let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                        ui.painter().rect_filled(r, CornerRadius::same(14), if resp.hovered() { HOVER } else { ELEV });
-                        icon_back(ui.painter(), r.center(), 5.0, TEXT, right);
+                        let f = fx(ui, &resp);
+                        ui.painter().rect_filled(r.expand(f.h - 1.5 * f.p), CornerRadius::same(14), mix(ELEV, HOVER, f.h));
+                        ripple(ui, &resp, r.center(), 14.0);
+                        icon_back(ui.painter(), r.center() + vec2(if right { 2.0 } else { -2.0 } * f.h, 0.0), 5.0 * f.sc, TEXT, right);
                         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             self.shelf_scroll.borrow_mut().insert(scroll_id.clone(), if right { 640.0 } else { -640.0 });
                         }
@@ -1058,6 +1081,16 @@ impl App {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
             if !ui.is_rect_visible(rect) {
                 continue;
+            }
+            // rows fade in one after another when a page opens
+            let enter = {
+                let age = ui.input(|i| i.time) - self.page_anim.get().1;
+                ease_out(((age - i.min(14) as f64 * 0.035) / 0.28) as f32)
+            };
+            let row_op = ui.opacity();
+            if enter < 1.0 {
+                ui.set_opacity(row_op * enter);
+                ui.ctx().request_repaint();
             }
             let is_cur = now_id == Some(item.id.as_str());
             let ht = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
@@ -1148,6 +1181,8 @@ impl App {
             let liked = self.lib.is_liked(&item.id);
             let hresp = ui.interact(heart_rect, ui.id().with(("heart", key, i)), Sense::click());
             if liked || resp.hovered() || ui.ctx().is_being_dragged(hresp.id) || ui.ctx().animate_bool_with_time(hresp.id.with("seen"), liked, 0.3) > 0.01 {
+                let f = fx(ui, &hresp);
+                halo(ui, &hresp, &f, heart_rect.center(), 14.0, with_alpha(HOVER, 150));
                 heart_anim(ui, hresp.id, heart_rect.center(), 6.0, liked, ACCENT, if hresp.hovered() { TEXT } else { MUTED });
             }
             if hresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1162,6 +1197,7 @@ impl App {
                 }
             }
             self.item_menu(&resp, item);
+            ui.set_opacity(row_op);
         }
     }
 
@@ -1454,9 +1490,10 @@ impl App {
         ui.painter().text(Pos2::new(x, rect.top() + 72.0), Align2::LEFT_CENTER, s, FontId::proportional(13.5), MUTED);
         if top.kind != Kind::Artist && ht > 0.02 {
             let c = rect.right_bottom() - vec2(32.0, 32.0 - (1.0 - ht) * 6.0);
-            ui.painter().circle_filled(c, 21.0, with_alpha(Color32::BLACK, (ht * 90.0) as u8));
-            ui.painter().circle_filled(c, 18.0, with_alpha(ACCENT, (ht * 255.0) as u8));
-            icon_play(ui.painter(), c, 7.5, Color32::from_black_alpha((ht * 255.0) as u8));
+            let k = 0.55 + 0.45 * ht;
+            ui.painter().circle_filled(c, 21.0 * k, with_alpha(Color32::BLACK, (ht * 90.0) as u8));
+            ui.painter().circle_filled(c, 18.0 * k, with_alpha(ACCENT, (ht * 255.0) as u8));
+            icon_play(ui.painter(), c, 7.5 * k, Color32::from_black_alpha((ht * 255.0) as u8));
         }
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.open_item(top);
@@ -1906,11 +1943,10 @@ impl App {
                 }
                 let xr = Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.center().y), vec2(24.0, 24.0));
                 let xresp = ui.interact(xr, ui.id().with(("rm", i)), Sense::click());
-                if resp.hovered() {
-                    let c = xr.center();
-                    let col = if xresp.hovered() { TEXT } else { MUTED };
-                    ui.painter().line_segment([c + vec2(-4.5, -4.5), c + vec2(4.5, 4.5)], Stroke::new(1.6_f32, col));
-                    ui.painter().line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], Stroke::new(1.6_f32, col));
+                let xf = fx(ui, &xresp);
+                if resp.hovered() || xf.h > 0.01 {
+                    halo(ui, &xresp, &xf, xr.center(), 12.0, with_alpha(HOVER, 220));
+                    icon_close_rot(ui.painter(), xr.center(), 4.5 * xf.sc, mix(MUTED, TEXT, xf.h), xf.h * std::f32::consts::FRAC_PI_2);
                 }
                 if xresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::RemoveFromQueue(i));
@@ -2151,12 +2187,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Lyrics").size(18.0).strong());
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            let (cr, cresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                            if cresp.hovered() {
-                                ui.painter().circle_filled(cr.center(), 13.0, ELEV);
-                            }
-                            icon_close(ui.painter(), cr.center(), 4.5, MUTED);
-                            if cresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            if self.close_button(ui, 26.0, 4.5, with_alpha(ELEV, 255), MUTED, TEXT) {
                                 self.push(Act::ToggleLyrics);
                             }
                         });
@@ -2176,12 +2207,7 @@ impl App {
                         ui.label(RichText::new(a).size(13.0).color(MUTED));
                     });
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        let (cr, cresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                        if cresp.hovered() {
-                            ui.painter().circle_filled(cr.center(), 13.0, ELEV);
-                        }
-                        icon_close(ui.painter(), cr.center(), 4.5, if cresp.hovered() { TEXT } else { MUTED });
-                        if cresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        if self.close_button(ui, 26.0, 4.5, with_alpha(ELEV, 255), MUTED, TEXT) {
                             self.push(Act::ToggleLyrics);
                         }
                     });
@@ -2270,6 +2296,8 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(0)))
             .show(ctx, |ui| {
+                let open = ease_out(ctx.animate_bool_with_time(egui::Id::new("np-open"), true, 0.38));
+                ui.set_opacity(open);
                 let full = ui.max_rect();
                 quad_gradient(ui.painter(), full, tl, tr, br, bl);
 
@@ -2279,23 +2307,16 @@ impl App {
                 ui.scope_builder(UiBuilder::new().max_rect(top_rect), |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(20, 12)).show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let (cr, cresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                            if cresp.hovered() {
-                                ui.painter().circle_filled(cr.center(), 14.0, Color32::from_white_alpha(26));
-                            }
-                            icon_close(ui.painter(), cr.center(), 5.0, Color32::from_white_alpha(200));
-                            if cresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            if self.close_button(ui, 28.0, 5.0, Color32::from_white_alpha(26), Color32::from_white_alpha(200), Color32::WHITE) {
                                 self.push(Act::ToggleNowPlaying);
                             }
 
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 let is_fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                                let (fr, fresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                                if fresp.hovered() {
-                                    ui.painter().circle_filled(fr.center(), 14.0, Color32::from_white_alpha(26));
-                                }
-                                icon_expand(ui.painter(), fr.center(), 6.0, Color32::from_white_alpha(200), is_fs);
-                                if fresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                let fresp = self.icon_button(ui, vec2(28.0, 28.0), 14.0, Color32::from_white_alpha(26), |p, c, f| {
+                                    icon_expand(p, c, 6.0 * f.sc, mix(Color32::from_white_alpha(200), Color32::WHITE, f.h), is_fs);
+                                });
+                                if fresp.clicked() {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fs));
                                 }
                             });
@@ -2311,12 +2332,10 @@ impl App {
                         ui.horizontal_centered(|ui| {
                             let lyr_on = self.show_lyrics.get();
                             let (lr, lresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                            if lyr_on {
-                                ui.painter().rect_filled(lr, CornerRadius::same(8), Color32::from_white_alpha(38));
-                            } else if lresp.hovered() {
-                                ui.painter().rect_filled(lr, CornerRadius::same(8), Color32::from_white_alpha(20));
-                            }
-                            icon_lyrics_bubble(ui.painter(), lr.center(), 7.0, if lyr_on { Color32::WHITE } else { Color32::from_white_alpha(180) });
+                            let lf = fx(ui, &lresp);
+                            let (lt, lbump) = toggle_anim(ui.ctx(), lresp.id.with("on"), lyr_on, 0.2);
+                            plate(ui, &lresp, &lf, lr, 8, Color32::from_white_alpha(20), Color32::from_white_alpha(38), lt);
+                            icon_lyrics_bubble(ui.painter(), lr.center() - vec2(0.0, lf.h), 7.0 * lf.sc * (1.0 + 0.2 * lbump), mix(mix(Color32::from_white_alpha(180), Color32::WHITE, lf.h), Color32::WHITE, lt));
                             if lresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 self.push(Act::ToggleLyrics);
                             }
@@ -2330,15 +2349,14 @@ impl App {
                                 }
                                 self.slider_paint(ui, vr, vol as f64, vresp.hovered() || vresp.dragged(), vresp.id);
                                 let (ir, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                                icon_volume(ui.painter(), ir.center(), 6.8, Color32::from_white_alpha(185), vol);
+                                let vf = fx(ui, &vresp);
+                                icon_volume(ui.painter(), ir.center(), 6.8 * (1.0 + 0.14 * vf.h), mix(Color32::from_white_alpha(185), Color32::WHITE, vf.h), vol);
                                 ui.add_space(10.0);
 
-                                let (qr, qresp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-                                if qresp.hovered() {
-                                    ui.painter().rect_filled(qr, CornerRadius::same(8), Color32::from_white_alpha(20));
-                                }
-                                icon_queue(ui.painter(), qr.center(), 6.5, Color32::from_white_alpha(185));
-                                if qresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                let qresp = self.icon_button(ui, vec2(30.0, 30.0), 15.0, Color32::from_white_alpha(20), |p, c, f| {
+                                    icon_queue(p, c - vec2(0.0, f.h), 6.5 * f.sc, mix(Color32::from_white_alpha(185), Color32::WHITE, f.h));
+                                });
+                                if qresp.clicked() {
                                     self.push(Act::ToggleNowPlaying);
                                     self.push(Act::Open(Route::Queue, None));
                                 }
@@ -2390,14 +2408,21 @@ impl App {
                 if side > 0.0 {
                     ui.add_space(side);
                 }
-                let (art_r, _) = ui.allocate_exact_size(vec2(art_size, art_size), Sense::hover());
+                let (slot, _) = ui.allocate_exact_size(vec2(art_size, art_size), Sense::hover());
+                // The cover swells while playing and settles back when paused; a new track springs in.
+                let play_t = ui.ctx().animate_bool_with_time(egui::Id::new("np-art-play"), self.play_state() == PlayState::Playing, 0.45);
+                let tt = self.track_t(ui.ctx());
+                let spring = 0.88 + 0.12 * tt + 0.03 * (tt * std::f32::consts::PI).sin();
+                let art_r = Rect::from_center_size(slot.center(), slot.size() * (0.93 + 0.07 * ease_out(play_t)) * spring);
+                let mut art_ui = ui.new_child(UiBuilder::new().max_rect(slot));
+                art_ui.set_opacity(0.1 + 0.9 * tt);
                 // Soft glow in the cover's colour that breathes gently while music plays.
                 let glow = self.now_vivid().unwrap_or(Color32::from_rgb(120, 120, 130));
                 let t = ui.input(|i| i.time) as f32;
                 let breathe = if self.play_state() == PlayState::Playing { 0.5 + 0.5 * (t * 1.6).sin() } else { 0.5 };
-                paint_glow(ui.painter(), art_r, 18, 110.0 * (0.92 + 0.16 * breathe), glow, 230);
-                paint_shadow(ui.painter(), art_r, 14, 14.0, Color32::from_black_alpha(140));
-                self.paint_art_at(ui, art_r, now.thumb.as_deref(), 14);
+                paint_glow(art_ui.painter(), art_r, 18, 110.0 * (0.92 + 0.16 * breathe) * (0.7 + 0.3 * play_t), glow, 230);
+                paint_shadow(art_ui.painter(), art_r, 14, 14.0, Color32::from_black_alpha(140));
+                self.paint_art_at(&art_ui, art_r, now.thumb.as_deref(), 14);
                 if self.play_state() == PlayState::Playing {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
                 }
@@ -2406,6 +2431,7 @@ impl App {
 
             // Title / Artist + Heart / More
             ui.allocate_ui_with_layout(vec2(col_w, 48.0), egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.set_opacity(0.1 + 0.9 * self.track_t(ui.ctx()));
                 let btns_w = 76.0;
                 let text_w = (col_w - btns_w - 8.0).max(120.0);
                 ui.vertical(|ui| {
@@ -2424,8 +2450,13 @@ impl App {
                     // More menu (...)
                     let (mr, mresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
                     let mresp = mresp.on_hover_cursor(CursorIcon::PointingHand);
-                    ui.painter().circle_filled(mr.center(), 16.0, Color32::from_white_alpha(if mresp.hovered() { 45 } else { 24 }));
-                    icon_more(ui.painter(), mr.center(), 7.0, Color32::WHITE);
+                    let mf = fx(ui, &mresp);
+                    ui.painter().circle_filled(mr.center(), 16.0 * (1.0 + 0.07 * mf.h - 0.1 * mf.p), Color32::from_white_alpha((24.0 + 21.0 * mf.h) as u8));
+                    ripple(ui, &mresp, mr.center(), 16.0);
+                    icon_more_anim(ui.painter(), mr.center(), 7.0 * mf.sc, Color32::WHITE, ui.input(|i| i.time) as f32, mf.h);
+                    if mf.h > 0.01 {
+                        ui.ctx().request_repaint();
+                    }
                     self.item_menu(&mresp, now);
 
                     ui.add_space(6.0);
@@ -2433,7 +2464,9 @@ impl App {
                     // Heart / Like
                     let liked = self.lib.is_liked(&now.id);
                     let (hr, hresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                    ui.painter().circle_filled(hr.center(), 16.0, Color32::from_white_alpha(if hresp.hovered() { 45 } else { 24 }));
+                    let hf = fx(ui, &hresp);
+                    ui.painter().circle_filled(hr.center(), 16.0 * (1.0 + 0.07 * hf.h - 0.1 * hf.p), Color32::from_white_alpha((24.0 + 21.0 * hf.h) as u8));
+                    ripple(ui, &hresp, hr.center(), 16.0);
                     heart_anim(ui, hresp.id, hr.center(), 6.2, liked, ACCENT_HI, Color32::WHITE);
                     if hresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         self.push(Act::ToggleLike(now.clone()));
@@ -2498,12 +2531,13 @@ impl App {
 
                 // Shuffle
                 let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().circle_filled(r.center(), 18.0, Color32::from_white_alpha(24));
-                }
-                icon_shuffle(ui.painter(), r.center(), 8.5, if self.lib.shuffle { Color32::WHITE } else { Color32::from_white_alpha(165) });
-                if self.lib.shuffle {
-                    ui.painter().circle_filled(r.center() + vec2(0.0, 15.0), 2.0, Color32::WHITE);
+                let f = fx(ui, &resp);
+                halo(ui, &resp, &f, r.center(), 18.0, Color32::from_white_alpha(24));
+                let ht = f.h;
+                let (on_t, bump) = toggle_anim(ui.ctx(), resp.id.with("on"), self.lib.shuffle, 0.25);
+                icon_shuffle(ui.painter(), r.center(), 8.5 * f.sc * (1.0 + 0.3 * bump), mix(mix(Color32::from_white_alpha(165), Color32::WHITE, ht), Color32::WHITE, on_t));
+                if on_t > 0.02 {
+                    ui.painter().circle_filled(r.center() + vec2(0.0, 15.0), 2.0 * on_t, Color32::WHITE);
                 }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::ToggleShuffle);
@@ -2511,24 +2545,23 @@ impl App {
 
                 // Prev
                 let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().circle_filled(r.center(), 18.0, Color32::from_white_alpha(24));
-                }
-                icon_prev(ui.painter(), r.center(), 10.5, Color32::WHITE);
+                let f = fx(ui, &resp);
+                halo(ui, &resp, &f, r.center(), 18.0, Color32::from_white_alpha(24));
+                let ht = f.h;
+                icon_prev(ui.painter(), r.center() + vec2(-3.5 * ht, 0.0), 10.5 * f.sc, Color32::WHITE);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Prev);
                 }
 
                 // Play / Pause
                 let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().circle_filled(r.center(), 20.0, Color32::from_white_alpha(30));
-                }
+                let pf = fx(ui, &resp);
+                halo(ui, &resp, &pf, r.center(), 20.0, Color32::from_white_alpha(30));
                 if self.loading {
                     egui::Spinner::new().color(Color32::WHITE).paint_at(ui, Rect::from_center_size(r.center(), vec2(22.0, 22.0)));
                 } else {
                     let (pt, _) = toggle_anim(ui.ctx(), resp.id.with("pp"), playing, 0.22);
-                    icon_play_pause(ui.painter(), r.center(), 11.0, Color32::WHITE, pt);
+                    icon_play_pause(ui.painter(), r.center(), 11.0 * pf.sc, Color32::WHITE, pt);
                 }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Toggle);
@@ -2536,22 +2569,23 @@ impl App {
 
                 // Next
                 let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().circle_filled(r.center(), 18.0, Color32::from_white_alpha(24));
-                }
-                icon_next(ui.painter(), r.center(), 10.5, Color32::WHITE);
+                let f = fx(ui, &resp);
+                halo(ui, &resp, &f, r.center(), 18.0, Color32::from_white_alpha(24));
+                let ht = f.h;
+                icon_next(ui.painter(), r.center() + vec2(3.5 * ht, 0.0), 10.5 * f.sc, Color32::WHITE);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::Next);
                 }
 
                 // Repeat
                 let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().circle_filled(r.center(), 18.0, Color32::from_white_alpha(24));
-                }
-                icon_repeat(ui.painter(), r.center(), 8.5, if self.lib.repeat > 0 { Color32::WHITE } else { Color32::from_white_alpha(165) }, self.lib.repeat == 2);
-                if self.lib.repeat > 0 {
-                    ui.painter().circle_filled(r.center() + vec2(0.0, 15.0), 2.0, Color32::WHITE);
+                let f = fx(ui, &resp);
+                halo(ui, &resp, &f, r.center(), 18.0, Color32::from_white_alpha(24));
+                let ht = f.h;
+                let (on_t, bump) = toggle_anim(ui.ctx(), resp.id.with("on"), self.lib.repeat > 0, 0.25);
+                icon_repeat(ui.painter(), r.center(), 8.5 * f.sc * (1.0 + 0.3 * bump), mix(mix(Color32::from_white_alpha(165), Color32::WHITE, ht), Color32::WHITE, on_t), self.lib.repeat == 2);
+                if on_t > 0.02 {
+                    ui.painter().circle_filled(r.center() + vec2(0.0, 15.0), 2.0 * on_t, Color32::WHITE);
                 }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.push(Act::CycleRepeat);

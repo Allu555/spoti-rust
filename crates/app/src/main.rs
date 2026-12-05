@@ -212,6 +212,8 @@ pub struct App {
     pub import_note: Option<Result<String, String>>,
     /// (hash of the current route, time it was entered) for the page transition.
     pub page_anim: Cell<(u64, f64)>,
+    /// (id of the song that is current, time it became current) for the track-change animations.
+    track_anim: RefCell<(String, f64)>,
 }
 
 impl App {
@@ -287,6 +289,7 @@ impl App {
             importing: false,
             import_note: None,
             page_anim: Cell::new((0, 0.0)),
+            track_anim: RefCell::new((String::new(), 0.0)),
         };
         app.apply_audio_settings();
         app.restore_playback();
@@ -500,6 +503,21 @@ impl App {
             let list = yt.suggestions(&text).unwrap_or_default();
             let _ = tx.send(Msg::Suggest(text, list));
         });
+    }
+
+    /// 0 → 1 over ~0.45 s after the current song changes (drives the fade/spring-in animations).
+    pub fn track_t(&self, ctx: &egui::Context) -> f32 {
+        let now = ctx.input(|i| i.time);
+        let id = self.now.as_ref().map(|n| n.id.clone()).unwrap_or_default();
+        let mut a = self.track_anim.borrow_mut();
+        if a.0 != id {
+            *a = (id, now);
+        }
+        let t = theme::ease_out(((now - a.1) / 0.45) as f32);
+        if t < 1.0 {
+            ctx.request_repaint();
+        }
+        t
     }
 
     pub fn apply_audio_settings(&self) {

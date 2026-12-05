@@ -337,19 +337,31 @@ pub fn icon_library(p: &Painter, c: Pos2, s: f32, color: Color32) {
 }
 
 pub fn icon_settings(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    icon_settings_rot(p, c, s, color, 0.0);
+}
+
+/// The gear, turned by `rot` radians.
+pub fn icon_settings_rot(p: &Painter, c: Pos2, s: f32, color: Color32, rot: f32) {
     let st = Stroke::new(1.6_f32, color);
     p.circle_stroke(c, s * 0.48, st);
     for i in 0..6 {
-        let a = i as f32 * std::f32::consts::TAU / 6.0;
+        let a = i as f32 * std::f32::consts::TAU / 6.0 + rot;
         let dir = vec2(a.cos(), a.sin());
         p.line_segment([c + dir * (s * 0.68), c + dir * (s * 0.98)], Stroke::new(2.0_f32, color));
     }
 }
 
 pub fn icon_close(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    icon_close_rot(p, c, s, color, 0.0);
+}
+
+/// The ✕, turned by `rot` radians (a quarter turn on hover feels like a real app).
+pub fn icon_close_rot(p: &Painter, c: Pos2, s: f32, color: Color32, rot: f32) {
     let st = Stroke::new(1.7_f32, color);
-    p.line_segment([c + vec2(-s, -s), c + vec2(s, s)], st);
-    p.line_segment([c + vec2(-s, s), c + vec2(s, -s)], st);
+    let (sn, cs) = rot.sin_cos();
+    let r = |v: egui::Vec2| vec2(v.x * cs - v.y * sn, v.x * sn + v.y * cs);
+    p.line_segment([c + r(vec2(-s, -s)), c + r(vec2(s, s))], st);
+    p.line_segment([c + r(vec2(-s, s)), c + r(vec2(s, -s))], st);
 }
 
 pub fn icon_expand(p: &Painter, c: Pos2, s: f32, color: Color32, compress: bool) {
@@ -377,8 +389,14 @@ pub fn icon_lyrics_bubble(p: &Painter, c: Pos2, s: f32, color: Color32) {
 }
 
 pub fn icon_more(p: &Painter, c: Pos2, s: f32, color: Color32) {
-    for dx in [-s * 0.65, 0.0, s * 0.65] {
-        p.circle_filled(c + vec2(dx, 0.0), s * 0.18, color);
+    icon_more_anim(p, c, s, color, 0.0, 0.0);
+}
+
+/// The ••• with a little wave running through the dots while hovered (`h` = 0..1, `time` in seconds).
+pub fn icon_more_anim(p: &Painter, c: Pos2, s: f32, color: Color32, time: f32, h: f32) {
+    for (i, dx) in [-s * 0.65, 0.0, s * 0.65].into_iter().enumerate() {
+        let lift = -(time * 9.0 - i as f32 * 0.9).sin().max(0.0) * s * 0.35 * h;
+        p.circle_filled(c + vec2(dx, lift), s * (0.18 + 0.05 * h), color);
     }
 }
 
@@ -463,7 +481,8 @@ pub fn icon_play_pause(p: &Painter, c: Pos2, s: f32, color: Color32, t: f32) {
     // Each shape is two quads; play = triangle cut at x = 0.1, pause = two bars.
     let play: [[(f32, f32); 4]; 2] = [
         [(-0.7, -1.0), (0.1, -0.5), (0.1, 0.5), (-0.7, 1.0)],
-        [(0.1, -0.5), (0.9, 0.0), (0.9, 0.0), (0.1, 0.5)],
+        // starts a little inside the first quad so no hairline shows between the two halves
+        [(-0.1, -0.5625), (0.9, 0.0), (0.9, 0.0), (-0.1, 0.5625)],
     ];
     let pause: [[(f32, f32); 4]; 2] = [
         [(-0.8, -1.0), (-0.2, -1.0), (-0.2, 1.0), (-0.8, 1.0)],
@@ -493,6 +512,62 @@ pub fn heart_anim(ui: &egui::Ui, id: egui::Id, c: Pos2, s: f32, liked: bool, on:
             let a = k as f32 / 6.0 * std::f32::consts::TAU + 0.4;
             let r = s * (1.1 + 1.9 * ease_out(t));
             p.circle_filled(c + vec2(a.cos(), a.sin()) * r, 1.8 * (1.0 - t) + 0.5, with_alpha(on, ((1.0 - t) * 230.0) as u8));
+        }
+    }
+}
+
+/// Hover / press state of a button as smooth 0..1 values.
+pub struct Fx {
+    /// hover
+    pub h: f32,
+    /// pressed
+    pub p: f32,
+    /// icon scale: grows on hover, squeezes while pressed
+    pub sc: f32,
+}
+
+pub fn fx(ui: &egui::Ui, resp: &egui::Response) -> Fx {
+    let h = ui.ctx().animate_bool_with_time(resp.id.with("fx-h"), resp.hovered(), 0.14);
+    let p = ui.ctx().animate_bool_with_time(resp.id.with("fx-p"), resp.is_pointer_button_down_on(), 0.07);
+    Fx { h, p, sc: 1.0 + 0.18 * h - 0.2 * p }
+}
+
+/// Round hover disc behind an icon, plus an expanding ring when it is clicked.
+pub fn halo(ui: &egui::Ui, resp: &egui::Response, f: &Fx, c: Pos2, r: f32, col: Color32) {
+    let p = ui.painter();
+    if f.h > 0.01 {
+        let rad = r * (0.78 + 0.22 * f.h) * (1.0 - 0.1 * f.p);
+        p.circle_filled(c, rad, with_alpha(col, (col.a() as f32 * f.h) as u8));
+    }
+    ripple(ui, resp, c, r);
+}
+
+/// Rounded-rect plate for toggle buttons: faint on hover, solid while `active_t` is up.
+pub fn plate(ui: &egui::Ui, resp: &egui::Response, f: &Fx, rect: Rect, radius: u8, hover: Color32, active: Color32, active_t: f32) {
+    let p = ui.painter();
+    let r = rect.expand(0.8 * f.h - 1.2 * f.p);
+    if f.h > 0.01 && active_t < 0.99 {
+        p.rect_filled(r, CornerRadius::same(radius), with_alpha(hover, (hover.a() as f32 * f.h * (1.0 - active_t)) as u8));
+    }
+    if active_t > 0.01 {
+        p.rect_filled(r, CornerRadius::same(radius), with_alpha(active, (active.a() as f32 * active_t) as u8));
+    }
+    ripple(ui, resp, rect.center(), rect.height() * 0.5);
+}
+
+/// A thin ring that grows and fades from the centre for ~0.45 s after a click.
+pub fn ripple(ui: &egui::Ui, resp: &egui::Response, c: Pos2, r: f32) {
+    let now = ui.input(|i| i.time);
+    let key = resp.id.with("ripple");
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(key, now));
+    }
+    if let Some(t0) = ui.data(|d| d.get_temp::<f64>(key)) {
+        let age = ((now - t0) / 0.45) as f32;
+        if (0.0..1.0).contains(&age) {
+            let e = ease_out(age);
+            ui.painter().circle_stroke(c, r * (0.85 + 0.75 * e), Stroke::new(1.6_f32, with_alpha(Color32::WHITE, ((1.0 - age) * 110.0) as u8)));
+            ui.ctx().request_repaint();
         }
     }
 }
