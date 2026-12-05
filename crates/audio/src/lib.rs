@@ -43,7 +43,7 @@ impl State {
 }
 
 enum Cmd {
-    Load { data: Arc<Vec<u8>>, start: f64, autoplay: bool },
+    Load { data: Arc<Vec<u8>>, start: f64, autoplay: bool, fade: f32 },
     Play,
     Pause,
     Seek(f64),
@@ -58,7 +58,14 @@ struct Ring {
     base_secs: f64,
     /// The decoder has pushed its last sample.
     done: bool,
+    /// Tail of the previous track (interleaved) that is fading out underneath the new one.
+    fade: VecDeque<f32>,
+    fade_total: usize,
+    fade_pos: usize,
 }
+
+pub const EQ_BANDS: usize = 10;
+pub const EQ_FREQS: [f32; EQ_BANDS] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
 
 struct Shared {
     ring: Mutex<Ring>,
@@ -75,9 +82,34 @@ struct Shared {
     dev_rate: AtomicU32,
     dev_channels: AtomicU32,
     error: Mutex<Option<String>>,
+    /// Crossfade length in ms (0 = off). Only used to size the decode-ahead buffer.
+    xfade_ms: AtomicU32,
+    eq_on: AtomicBool,
+    eq_gains: [AtomicU32; EQ_BANDS],
+    eq_gen: AtomicU32,
 }
 
 impl Shared {
+    fn new() -> Shared {
+        Shared {
+            ring: Mutex::new(Ring::default()),
+            decode_gen: AtomicU64::new(0),
+            track_gen: AtomicU64::new(0),
+            paused: AtomicBool::new(true),
+            loaded: AtomicBool::new(false),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            duration_ms: AtomicU64::new(0),
+            state: AtomicU8::new(State::Idle as u8),
+            stream_error: AtomicBool::new(false),
+            dev_rate: AtomicU32::new(48000),
+            dev_channels: AtomicU32::new(2),
+            error: Mutex::new(None),
+            xfade_ms: AtomicU32::new(0),
+            eq_on: AtomicBool::new(false),
+            eq_gains: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            eq_gen: AtomicU32::new(1),
+        }
+    }
     fn set_state(&self, s: State) {
         self.state.store(s as u8, Ordering::SeqCst);
     }
@@ -97,20 +129,7 @@ pub struct Player {
 
 impl Player {
     pub fn new() -> Result<Player> {
-        let shared = Arc::new(Shared {
-            ring: Mutex::new(Ring::default()),
-            decode_gen: AtomicU64::new(0),
-            track_gen: AtomicU64::new(0),
-            paused: AtomicBool::new(true),
-            loaded: AtomicBool::new(false),
-            volume: AtomicU32::new(1.0f32.to_bits()),
-            duration_ms: AtomicU64::new(0),
-            state: AtomicU8::new(State::Idle as u8),
-            stream_error: AtomicBool::new(false),
-            dev_rate: AtomicU32::new(48000),
-            dev_channels: AtomicU32::new(2),
-            error: Mutex::new(None),
-        });
+        let shared = Arc::new(Shared::new());
         let (tx, rx) = channel();
         let (ready_tx, ready_rx) = channel::<Result<()>>();
         let s2 = shared.clone();
@@ -123,7 +142,24 @@ impl Player {
 
     /// Start playing `data` (a complete audio file) at `start` seconds.
     pub fn load(&self, data: Arc<Vec<u8>>, start: f64, autoplay: bool) {
-        let _ = self.tx.send(Cmd::Load { data, start, autoplay });
+        let _ = self.tx.send(Cmd::Load { data, start, autoplay, fade: 0.0 });
+    }
+    /// Like [`load`](Self::load), but the audio still buffered from the current track
+    /// (up to `fade_secs`) fades out while the new one fades in.
+    pub fn load_crossfade(&self, data: Arc<Vec<u8>>, start: f64, fade_secs: f32) {
+        let _ = self.tx.send(Cmd::Load { data, start, autoplay: true, fade: fade_secs });
+    }
+    /// Crossfade length in seconds (0 = off).
+    pub fn set_crossfade(&self, secs: f32) {
+        self.shared.xfade_ms.store((secs.max(0.0) * 1000.0) as u32, Ordering::Relaxed);
+    }
+    /// 10-band equaliser: gains in dB (clamped to ±12) for [`EQ_FREQS`].
+    pub fn set_eq(&self, on: bool, gains: [f32; EQ_BANDS]) {
+        for (a, g) in self.shared.eq_gains.iter().zip(gains) {
+            a.store(g.clamp(-12.0, 12.0).to_bits(), Ordering::Relaxed);
+        }
+        self.shared.eq_on.store(on, Ordering::Relaxed);
+        self.shared.eq_gen.fetch_add(1, Ordering::Relaxed);
     }
     pub fn play(&self) {
         let _ = self.tx.send(Cmd::Play);
@@ -211,13 +247,14 @@ where
     let step = 1.0 / (config.sample_rate.0 as f32 * 0.02); // 20 ms gain ramp
     let mut gain = 0.0f32;
     let mut scratch: Vec<f32> = Vec::new();
+    let mut eq = Eq::new(channels, config.sample_rate.0 as f32);
     let err_shared = shared.clone();
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], _| {
             scratch.clear();
             scratch.resize(data.len(), 0.0);
-            fill(&shared, &mut scratch, channels, &mut gain, step);
+            fill(&shared, &mut scratch, channels, &mut gain, step, &mut eq);
             for (o, s) in data.iter_mut().zip(scratch.iter()) {
                 *o = T::from_sample(*s);
             }
@@ -231,20 +268,126 @@ where
     Ok(stream)
 }
 
-fn fill(shared: &Shared, out: &mut [f32], channels: usize, gain: &mut f32, step: f32) {
+/// Ten peaking filters in series (RBJ cookbook), per channel.
+struct Eq {
+    channels: usize,
+    rate: f32,
+    coef: [[f32; 5]; EQ_BANDS], // b0 b1 b2 a1 a2 (normalised)
+    active: [bool; EQ_BANDS],
+    z: Vec<[[f32; 2]; EQ_BANDS]>,
+    preamp: f32,
+    seen_gen: u32,
+    on: bool,
+}
+
+impl Eq {
+    fn new(channels: usize, rate: f32) -> Self {
+        Eq {
+            channels,
+            rate,
+            coef: [[0.0; 5]; EQ_BANDS],
+            active: [false; EQ_BANDS],
+            z: vec![[[0.0; 2]; EQ_BANDS]; channels],
+            preamp: 1.0,
+            seen_gen: 0,
+            on: false,
+        }
+    }
+
+    fn refresh(&mut self, shared: &Shared) {
+        let gen = shared.eq_gen.load(Ordering::Relaxed);
+        if gen == self.seen_gen {
+            return;
+        }
+        self.seen_gen = gen;
+        self.on = shared.eq_on.load(Ordering::Relaxed);
+        let mut max_boost = 0.0f32;
+        for b in 0..EQ_BANDS {
+            let g = f32::from_bits(shared.eq_gains[b].load(Ordering::Relaxed));
+            self.active[b] = self.on && g.abs() > 0.05 && EQ_FREQS[b] < self.rate * 0.45;
+            if !self.active[b] {
+                continue;
+            }
+            max_boost = max_boost.max(g);
+            let a = 10f32.powf(g / 40.0);
+            let w0 = 2.0 * std::f32::consts::PI * EQ_FREQS[b] / self.rate;
+            let alpha = w0.sin() / (2.0 * 1.41);
+            let cw = w0.cos();
+            let a0 = 1.0 + alpha / a;
+            self.coef[b] = [
+                (1.0 + alpha * a) / a0,
+                -2.0 * cw / a0,
+                (1.0 - alpha * a) / a0,
+                -2.0 * cw / a0,
+                (1.0 - alpha / a) / a0,
+            ];
+        }
+        // headroom so boosted bands don't clip
+        self.preamp = 10f32.powf(-max_boost / 20.0);
+    }
+
+    #[inline]
+    fn process(&mut self, frame: &mut [f32]) {
+        if !self.on {
+            return;
+        }
+        for (c, s) in frame.iter_mut().enumerate().take(self.channels) {
+            let mut x = *s * self.preamp;
+            for b in 0..EQ_BANDS {
+                if !self.active[b] {
+                    continue;
+                }
+                let k = &self.coef[b];
+                let z = &mut self.z[c][b];
+                let y = k[0] * x + z[0];
+                z[0] = k[1] * x - k[3] * y + z[1];
+                z[1] = k[2] * x - k[4] * y;
+                x = y;
+            }
+            *s = x;
+        }
+    }
+}
+
+fn fill(shared: &Shared, out: &mut [f32], channels: usize, gain: &mut f32, step: f32, eq: &mut Eq) {
     let paused = shared.paused.load(Ordering::Relaxed) || !shared.loaded.load(Ordering::Relaxed);
     let target = if paused { 0.0 } else { f32::from_bits(shared.volume.load(Ordering::Relaxed)) };
-    let mut ring = shared.ring.lock().unwrap();
+    eq.refresh(shared);
+    let mut guard = shared.ring.lock().unwrap();
+    let ring = &mut *guard;
     for frame in out.chunks_mut(channels) {
         *gain += (target - *gain).clamp(-step, step);
         if paused && *gain == 0.0 {
             continue; // silent and don't consume: position stays put
         }
-        if ring.buf.len() >= channels {
+        let have_new = ring.buf.len() >= channels;
+        if ring.fade_pos < ring.fade_total && ring.fade.len() >= channels {
+            // crossfade: old tail out, new track in (equal power)
+            let t = ring.fade_pos as f32 / ring.fade_total as f32;
+            let (go, gi) = ((t * std::f32::consts::FRAC_PI_2).cos(), (t * std::f32::consts::FRAC_PI_2).sin());
             for s in frame.iter_mut() {
-                *s = ring.buf.pop_front().unwrap_or(0.0) * *gain;
+                let o = ring.fade.pop_front().unwrap_or(0.0);
+                let n = if have_new { ring.buf.pop_front().unwrap_or(0.0) } else { 0.0 };
+                *s = o * go + n * gi;
+            }
+            if have_new {
+                ring.consumed_frames += 1;
+            }
+            ring.fade_pos += 1;
+            if ring.fade_pos >= ring.fade_total {
+                ring.fade.clear();
+            }
+        } else if have_new {
+            for s in frame.iter_mut() {
+                *s = ring.buf.pop_front().unwrap_or(0.0);
             }
             ring.consumed_frames += 1;
+        } else {
+            continue;
+        }
+        eq.process(frame);
+        for s in frame.iter_mut() {
+            *s = (*s * *gain).clamp(-1.0, 1.0);
         }
     }
     if ring.done && ring.buf.is_empty() && shared.loaded.load(Ordering::Relaxed) && shared.state() == State::Playing {
@@ -282,12 +425,23 @@ fn control_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, ready: Sender<Result<(
 
     loop {
         match rx.recv_timeout(Duration::from_millis(150)) {
-            Ok(Cmd::Load { data: d, start, autoplay }) => {
+            Ok(Cmd::Load { data: d, start, autoplay, fade }) => {
                 shared.track_gen.fetch_add(1, Ordering::SeqCst);
                 shared.duration_ms.store(0, Ordering::SeqCst);
                 {
+                    let ch = shared.dev_channels.load(Ordering::SeqCst).max(1) as usize;
+                    let rate = shared.dev_rate.load(Ordering::SeqCst) as f32;
                     let mut r = shared.ring.lock().unwrap();
-                    *r = Ring { base_secs: start, ..Default::default() };
+                    let mut next = Ring { base_secs: start, ..Default::default() };
+                    // Keep what is still buffered of the old track as the fade-out tail.
+                    if fade > 0.0 && shared.state() == State::Playing && !shared.paused.load(Ordering::SeqCst) {
+                        let frames = (r.buf.len() / ch).min((fade * rate) as usize);
+                        if frames as f32 > rate * 0.3 {
+                            next.fade = r.buf.drain(..frames * ch).collect();
+                            next.fade_total = frames;
+                        }
+                    }
+                    *r = next;
                 }
                 shared.paused.store(!autoplay, Ordering::SeqCst);
                 shared.loaded.store(true, Ordering::SeqCst);
@@ -506,7 +660,9 @@ fn decode(data: &Arc<Vec<u8>>, start: f64, gen: u64, shared: &Arc<Shared>) -> Re
         r.done = false;
     }
 
-    let high_water = dst_rate as usize * dst_ch * 2; // ~2 s buffered
+    // ~2 s buffered, or more when a crossfade needs the whole tail of this track in memory
+    let ahead = (shared.xfade_ms.load(Ordering::Relaxed) as f64 / 1000.0 + 1.5).max(2.0);
+    let high_water = (dst_rate as f64 * ahead) as usize * dst_ch;
     let mut resampler: Option<Resampler> = None;
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
     let (mut mapped, mut resampled) = (Vec::new(), Vec::new());
@@ -558,4 +714,50 @@ fn decode(data: &Arc<Vec<u8>>, start: f64, gen: u64, shared: &Arc<Shared>) -> Re
         r.done = true;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rms(v: &[f32]) -> f32 {
+        (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt()
+    }
+
+    fn run_eq(shared: &Shared, freq: f32) -> (f32, f32) {
+        let rate = 48000.0;
+        let mut eq = Eq::new(1, rate);
+        eq.refresh(shared);
+        let input: Vec<f32> = (0..48000).map(|i| 0.1 * (2.0 * std::f32::consts::PI * freq * i as f32 / rate).sin()).collect();
+        let mut out = input.clone();
+        for s in out.chunks_mut(1) {
+            eq.process(s);
+        }
+        (rms(&input[24000..]), rms(&out[24000..]))
+    }
+
+    #[test]
+    fn eq_boosts_its_band_and_leaves_others() {
+        let shared = Shared::new();
+        let mut g = [0.0f32; EQ_BANDS];
+        g[5] = 12.0; // 1 kHz
+        for (a, v) in shared.eq_gains.iter().zip(g) {
+            a.store(v.to_bits(), Ordering::Relaxed);
+        }
+        shared.eq_on.store(true, Ordering::Relaxed);
+        shared.eq_gen.fetch_add(1, Ordering::Relaxed);
+        let (i, o) = run_eq(&shared, 1000.0);
+        // +12 dB band with the matching -12 dB preamp: the band itself ends up ~unchanged...
+        assert!((o / i - 1.0).abs() < 0.1, "band gain after preamp: {}", o / i);
+        // ...while everything far from it drops by the preamp.
+        let (i, o) = run_eq(&shared, 100.0);
+        assert!(o / i < 0.35, "far band should be attenuated by preamp: {}", o / i);
+    }
+
+    #[test]
+    fn eq_off_is_transparent() {
+        let shared = Shared::new();
+        let (i, o) = run_eq(&shared, 1000.0);
+        assert!((o - i).abs() < 1e-6);
+    }
 }

@@ -71,6 +71,8 @@ pub struct Page {
     /// Playlist id to hand to `next` to play the whole page.
     pub play_playlist_id: Option<String>,
     pub shelves: Vec<Shelf>,
+    /// Token for the next batch of tracks (long playlists load ~100 at a time).
+    pub continuation: Option<String>,
 }
 
 impl Page {

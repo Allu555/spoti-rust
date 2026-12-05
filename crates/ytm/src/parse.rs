@@ -567,6 +567,41 @@ pub fn parse_next(v: &Value) -> Result<Vec<Item>> {
     Ok(items)
 }
 
+/// The token that fetches the next batch of a long list (playlist, liked songs).
+pub fn list_continuation(v: &Value) -> Option<String> {
+    for key in ["musicPlaylistShelfRenderer", "musicShelfRenderer", "musicPlaylistShelfContinuation", "musicShelfContinuation"] {
+        if let Some(shelf) = find_first_key(v, key) {
+            if let Some(a) = shelf["contents"].as_array() {
+                if let Some(t) = a.iter().find_map(|e| {
+                    e["continuationItemRenderer"]["continuationEndpoint"]["continuationCommand"]["token"].as_str()
+                }) {
+                    return Some(t.to_string());
+                }
+            }
+            if let Some(t) = shelf["continuations"][0]["nextContinuationData"]["continuation"].as_str() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    // new-style append action
+    if let Some(items) = find_first_key(v, "continuationItems").and_then(|x| x.as_array()) {
+        return items.iter().find_map(|e| {
+            e["continuationItemRenderer"]["continuationEndpoint"]["continuationCommand"]["token"].as_str().map(String::from)
+        });
+    }
+    None
+}
+
+/// A continuation response: more rows plus the next token, if any.
+pub fn parse_continuation(v: &Value) -> Result<(Vec<Item>, Option<String>)> {
+    let contents = find_first_key(v, "continuationItems")
+        .or_else(|| find_first_key(v, "musicPlaylistShelfContinuation").map(|c| &c["contents"]))
+        .or_else(|| find_first_key(v, "musicShelfContinuation").map(|c| &c["contents"]))
+        .ok_or_else(|| anyhow!("continuation: response had no items"))?;
+    let items = entries_to_items(contents);
+    Ok((items, list_continuation(v)))
+}
+
 pub fn parse_browse(v: &Value, browse_id: &str) -> Result<Page> {
     check_envelope(v, "browse")?;
     let mut page = Page { id: browse_id.to_string(), ..Default::default() };
@@ -644,6 +679,7 @@ pub fn parse_browse(v: &Value, browse_id: &str) -> Result<Page> {
     }
 
     collect_shelves(v, &mut page.shelves);
+    page.continuation = list_continuation(v);
 
     // Album tracks don't repeat artist/cover; fill them in from the header.
     if page.kind == Some(Kind::Album) {
@@ -824,5 +860,30 @@ mod tests {
     fn wrong_envelope_is_an_error() {
         assert!(parse_home(&serde_json::json!({"foo": 1})).is_err());
         assert!(parse_search(&serde_json::json!({"error": {"message": "boom"}})).is_err());
+    }
+
+    #[test]
+    fn playlist_continuation_new_and_old_style() {
+        use serde_json::json;
+        let row = |id: &str| json!({"musicResponsiveListItemRenderer": {
+            "playlistItemData": {"videoId": id},
+            "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": format!("Song {id}")}]}}}]
+        }});
+        let tok = json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "NEXT"}}}});
+        let new_style = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction":
+            {"continuationItems": [row("a"), row("b"), tok]}}]});
+        let (items, next) = parse_continuation(&new_style).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(next.as_deref(), Some("NEXT"));
+        let old_style = json!({"continuationContents": {"musicPlaylistShelfContinuation": {
+            "contents": [row("c")], "continuations": [{"nextContinuationData": {"continuation": "OLD"}}]}}});
+        let (items, next) = parse_continuation(&old_style).unwrap();
+        assert_eq!(items[0].id, "c");
+        assert_eq!(next.as_deref(), Some("OLD"));
+        let last = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [row("z")]}}]});
+        assert_eq!(parse_continuation(&last).unwrap().1, None);
+        // a first page that carries a token inside its shelf
+        let page = json!({"contents": {"musicPlaylistShelfRenderer": {"contents": [row("a"), tok]}}});
+        assert_eq!(list_continuation(&page).as_deref(), Some("NEXT"));
     }
 }

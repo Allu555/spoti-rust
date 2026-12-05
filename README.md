@@ -34,6 +34,9 @@ A dark, neutral, Apple Music-style interface: no bright theme colours, soft hove
 - Time-synced lyrics (LRCLIB) in a side panel; click a line to seek
 - Full-screen **Now Playing** themed by the cover art, with a glow
 - **Liked Songs** and your own **playlists**: create them from the sidebar, add songs with right-click → *Add to playlist*, rename, shuffle, delete. Covers are built from the songs (2×2 collage). Stored on this PC.
+- Long playlists load fully (continuation paging), the queue can be reordered by dragging, and the last queue and position are restored on start (paused until you press play)
+- Crossfade (2–12 s), a 10-band equalizer with presets, and a sleep timer (minutes or end of song), all in Settings
+- Import your YouTube Music liked songs, playlists and albums (Settings, when signed in)
 - Saved albums/playlists/artists and history (`%APPDATA%\SpotRust\library.json`)
 - Optional Google sign-in (see below) and a web-player fallback for tracks YouTube blocks; ads there are muted
 - Windows media keys + system media overlay (SMTC)
@@ -74,10 +77,10 @@ network integration: `cargo test -p ytm -- --ignored`.
   (per network/session). Spot-Rust does not try to evade it; it falls back to playing the track
   through YouTube Music's own page (below). Signing in does not clear the bot check for the direct audio path.
 - Ads on that fallback path cannot be skipped (only muted); YouTube Premium on the signed-in account removes them.
-- Your YouTube Music account's own liked songs/playlists are not imported yet; Liked Songs and playlists are local.
-- AAC only (no Opus/WebM). No crossfade/Automix, equalizer, downloads/offline, Listen Together,
+- Importing from your YouTube Music account is a one-way copy; Liked Songs and playlists stay local afterwards.
+- Crossfade and the equalizer apply only to natively played tracks, not the web-player fallback.
+- AAC only (no Opus/WebM). No Automix, downloads/offline, Listen Together,
   Discord presence, Spotify import, scrobbling, bit-perfect output, installer.
-- Playlists show the first ~100 tracks (no continuation paging yet).
 - Unofficial API: not affiliated with YouTube/Google; using it may conflict with their Terms of Service.
 
 License: GPL-3.0-or-later (same as the project it re-implements).

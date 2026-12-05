@@ -14,7 +14,7 @@ mod webchild;
 
 use audio::State as PlayState;
 use eframe::egui;
-use library::Library;
+use library::{Library, Session};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -80,6 +80,15 @@ pub enum Act {
     RemoveFromPlaylist(String, usize),
     RenamePlaylist(String, String),
     DeletePlaylist(String),
+    /// Drag an "up next" row: (from, to) queue indices, `to` being the final position.
+    MoveQueue(usize, usize),
+    /// Sleep timer: minutes from now.
+    SleepIn(u32),
+    SleepEndOfTrack,
+    SleepOff,
+    SetCrossfade(u8),
+    SetEq { on: bool, gains: [f32; 10] },
+    ImportLibrary,
 }
 
 #[derive(Clone)]
@@ -111,6 +120,15 @@ pub enum Msg {
     LoginDone(i32),
     /// YouTube refused the direct audio for this load; play it through the web player instead.
     Blocked(u64, String),
+    /// More rows of a long playlist.
+    PageMore(String, Result<(Vec<Item>, Option<String>), String>),
+    Import(ImportMsg),
+}
+
+pub enum ImportMsg {
+    Progress(String),
+    Done { liked: Vec<Item>, saved: Vec<Item>, note: String },
+    Failed(String),
 }
 
 pub const HOME_PARTS: usize = 4;
@@ -177,6 +195,21 @@ pub struct App {
     pub focus_search: Cell<bool>,
     last_title: String,
     media: Option<media::Media>,
+
+    /// Playlist pages whose next batch is being fetched.
+    pub more_loading: RefCell<HashSet<String>>,
+    /// Sleep timer: pause at this moment...
+    pub sleep_at: Option<Instant>,
+    /// ...or when the current track ends.
+    pub sleep_track_end: bool,
+    /// Restored from the last session: position to start at when play is pressed.
+    pub resume: Option<f64>,
+    start_at: Option<f64>,
+    last_session_save: Instant,
+    /// The next load should crossfade out of the current track.
+    xfade: bool,
+    pub importing: bool,
+    pub import_note: Option<Result<String, String>>,
 }
 
 impl App {
@@ -242,7 +275,18 @@ impl App {
             focus_search: Cell::new(false),
             last_title: String::new(),
             media: media::Media::new(cc),
+            more_loading: RefCell::new(HashSet::new()),
+            sleep_at: None,
+            sleep_track_end: false,
+            resume: None,
+            start_at: None,
+            last_session_save: Instant::now(),
+            xfade: false,
+            importing: false,
+            import_note: None,
         };
+        app.apply_audio_settings();
+        app.restore_playback();
         app.restore_session();
         app.startup_args();
         Ok(app)
@@ -455,6 +499,110 @@ impl App {
         });
     }
 
+    pub fn apply_audio_settings(&self) {
+        self.player.set_crossfade(self.lib.crossfade as f32);
+        self.player.set_eq(self.lib.eq_on, self.lib.eq);
+    }
+
+    /// Bring back the queue and position from the last run, paused (nothing is downloaded until play).
+    fn restore_playback(&mut self) {
+        if let Some(s) = Session::load() {
+            self.now = s.queue.get(s.cur).cloned();
+            self.queue = s.queue;
+            self.cur = Some(s.cur);
+            self.resume = Some(s.pos.max(0.0));
+        }
+    }
+
+    fn save_session(&mut self) {
+        self.last_session_save = Instant::now();
+        let Some(c) = self.cur else { return };
+        if self.queue.is_empty() {
+            return;
+        }
+        // keep the file small: current song plus what's around it
+        let from = c.saturating_sub(20);
+        let to = (c + 200).min(self.queue.len());
+        let pos = self.resume.unwrap_or_else(|| self.p_pos());
+        Session { queue: self.queue[from..to].to_vec(), cur: c - from, pos }.save();
+    }
+
+    /// Fetch the next batch of a long playlist.
+    pub fn ensure_more(&self, id: &str, token: &str) {
+        if !self.more_loading.borrow_mut().insert(id.to_string()) {
+            return;
+        }
+        let (id, token) = (id.to_string(), token.to_string());
+        self.spawn(move |yt, tx| {
+            let _ = tx.send(Msg::PageMore(id, yt.browse_more(&token).map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    fn import_library(&mut self) {
+        if self.importing || !self.yt.is_signed_in() {
+            return;
+        }
+        self.importing = true;
+        self.import_note = None;
+        self.spawn(|yt, tx| {
+            let say = |m: String| {
+                let _ = tx.send(Msg::Import(ImportMsg::Progress(m)));
+            };
+            let mut notes: Vec<String> = vec![];
+            // liked songs: the "LM" playlist, all pages
+            say("Reading your liked songs…".into());
+            let mut liked: Vec<Item> = vec![];
+            match yt.browse("LM") {
+                Ok(page) => {
+                    liked = page.tracks();
+                    let mut tok = page.continuation;
+                    let mut guard = 0;
+                    while let Some(t) = tok {
+                        guard += 1;
+                        if guard > 100 || liked.len() > 10_000 {
+                            break;
+                        }
+                        say(format!("Reading your liked songs… {}", liked.len()));
+                        match yt.browse_more(&t) {
+                            Ok((items, next)) => {
+                                liked.extend(items.into_iter().filter(|i| i.is_song()));
+                                tok = next;
+                            }
+                            Err(e) => {
+                                notes.push(format!("liked songs stopped early ({e:#})"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(e) => notes.push(format!("liked songs: {e:#}")),
+            }
+            // saved playlists and albums
+            let mut saved: Vec<Item> = vec![];
+            for (what, id) in [("playlists", "FEmusic_liked_playlists"), ("albums", "FEmusic_liked_albums")] {
+                say(format!("Reading your {what}…"));
+                match yt.shelves(id, None) {
+                    Ok(shelves) => saved.extend(
+                        shelves
+                            .into_iter()
+                            .flat_map(|s| s.items)
+                            .filter(|i| matches!(i.kind, Kind::Playlist | Kind::Album) && i.id != "VLLM" && i.id != "LM"),
+                    ),
+                    Err(e) => notes.push(format!("{what}: {e:#}")),
+                }
+            }
+            if liked.is_empty() && saved.is_empty() {
+                let _ = tx.send(Msg::Import(ImportMsg::Failed(if notes.is_empty() {
+                    "Nothing found in your YouTube Music library.".into()
+                } else {
+                    notes.join("; ")
+                })));
+            } else {
+                let _ = tx.send(Msg::Import(ImportMsg::Done { liked, saved, note: notes.join("; ") }));
+            }
+        });
+    }
+
     // ───────────────────────────── message handling ─────────────────────────────
 
     fn drain_messages(&mut self) {
@@ -530,10 +678,17 @@ impl App {
                     match r {
                         Ok(bytes) => {
                             self.web_on = false;
-                            self.player.load(bytes, 0.0, true);
+                            let cf = self.lib.crossfade as f32;
+                            let start = self.start_at.take();
+                            if std::mem::take(&mut self.xfade) && cf > 0.0 && start.is_none() {
+                                self.player.load_crossfade(bytes, 0.0, cf);
+                            } else {
+                                self.player.load(bytes, start.unwrap_or(0.0), true);
+                            }
                             self.after_started();
                         }
                         Err(e) => {
+                            self.xfade = false;
                             self.error = Some(e);
                             self.player.stop();
                         }
@@ -544,8 +699,60 @@ impl App {
                         continue;
                     }
                     self.blocked_note = note;
+                    self.xfade = false;
+                    self.player.stop();
                     self.start_web();
                 }
+                Msg::PageMore(id, r) => {
+                    self.more_loading.borrow_mut().remove(&id);
+                    let mut pages = self.pages.borrow_mut();
+                    if let Some(Load::Ready(p)) = pages.get(&id).cloned() {
+                        let mut page = (*p).clone();
+                        match r {
+                            Ok((items, next)) => {
+                                let have: HashSet<String> = page.tracks().iter().map(|t| t.id.clone()).collect();
+                                let items: Vec<Item> = items.into_iter().filter(|i| i.is_song() && !have.contains(&i.id)).collect();
+                                if let Some(shelf) = page.shelves.iter_mut().find(|s| !s.items.is_empty() && s.items.iter().all(|i| i.is_song())) {
+                                    shelf.items.extend(items);
+                                }
+                                page.continuation = next;
+                            }
+                            // stop asking rather than retry forever; what we have stays usable
+                            Err(_) => page.continuation = None,
+                        }
+                        pages.insert(id, Load::Ready(Arc::new(page)));
+                    }
+                }
+                Msg::Import(m) => match m {
+                    ImportMsg::Progress(t) => self.import_note = Some(Ok(t)),
+                    ImportMsg::Failed(e) => {
+                        self.importing = false;
+                        self.import_note = Some(Err(e));
+                    }
+                    ImportMsg::Done { liked, saved, note } => {
+                        self.importing = false;
+                        let (mut nl, mut ns) = (0, 0);
+                        // YouTube lists newest first; append so existing local likes stay on top
+                        for it in liked {
+                            if !self.lib.is_liked(&it.id) {
+                                self.lib.liked.push(it);
+                                nl += 1;
+                            }
+                        }
+                        for it in saved {
+                            if !self.lib.is_saved(&it.id) {
+                                self.lib.saved.push(it);
+                                ns += 1;
+                            }
+                        }
+                        self.lib.save();
+                        let mut m = format!("Imported {nl} liked songs and {ns} saved playlists/albums.");
+                        if !note.is_empty() {
+                            m.push_str(&format!(" Some parts failed: {note}"));
+                        }
+                        self.import_note = Some(Ok(m));
+                    }
+                },
                 Msg::Prefetch(id, r) => {
                     self.prefetching.remove(&id);
                     if let Ok(b) = r {
@@ -662,7 +869,11 @@ impl App {
         self.now = Some(item.clone());
         self.loading = true;
         self.error = None;
-        self.player.stop();
+        self.resume = None;
+        self.start_at = None;
+        if !self.xfade {
+            self.player.stop();
+        }
         self.web_stop();
         self.lib.push_recent(&item);
 
@@ -788,6 +999,9 @@ impl App {
     }
 
     pub fn p_pos(&self) -> f64 {
+        if let Some(r) = self.resume {
+            return r;
+        }
         match (&self.web, self.web_on) {
             (Some(w), true) => if w.state.ad { 0.0 } else { w.state.t },
             (None, true) => 0.0,
@@ -796,6 +1010,9 @@ impl App {
     }
 
     pub fn p_dur(&self) -> f64 {
+        if self.resume.is_some() {
+            return self.now.as_ref().and_then(|n| n.duration).unwrap_or(0) as f64;
+        }
         match (&self.web, self.web_on) {
             (Some(w), true) => if w.state.ad { 0.0 } else { w.state.d },
             (None, true) => 0.0,
@@ -816,6 +1033,10 @@ impl App {
     }
 
     fn p_seek(&mut self, t: f64) {
+        if self.resume.is_some() {
+            self.resume = Some(t);
+            return;
+        }
         if self.web_on {
             if let Some(w) = self.web.as_mut() {
                 w.send(&format!("seek {t}"));
@@ -968,7 +1189,14 @@ impl App {
                 }
                 Act::Toggle => {
                     if self.now.is_some() && !self.loading {
-                        self.p_toggle()
+                        if self.resume.is_some() {
+                            // first play after a restart: now fetch the restored track
+                            let at = self.resume.take().filter(|t| *t > 1.0);
+                            self.start_current();
+                            self.start_at = at;
+                        } else {
+                            self.p_toggle()
+                        }
                     }
                 }
                 Act::Next => self.next(false),
@@ -1053,6 +1281,41 @@ impl App {
                         self.navigate(Route::Library);
                     }
                 }
+                Act::MoveQueue(from, to) => {
+                    let n = self.queue.len();
+                    let c = self.cur.unwrap_or(0);
+                    if from < n && to < n && from > c && to > c && from != to {
+                        let it = self.queue.remove(from);
+                        self.queue.insert(to, it);
+                        self.history.clear();
+                    }
+                }
+                Act::SleepIn(m) => {
+                    self.sleep_at = Some(Instant::now() + std::time::Duration::from_secs(m as u64 * 60));
+                    self.sleep_track_end = false;
+                }
+                Act::SleepEndOfTrack => {
+                    self.sleep_at = None;
+                    self.sleep_track_end = true;
+                }
+                Act::SleepOff => {
+                    self.sleep_at = None;
+                    self.sleep_track_end = false;
+                }
+                Act::SetCrossfade(s) => {
+                    self.lib.crossfade = s;
+                    self.lib.save();
+                    self.apply_audio_settings();
+                }
+                Act::SetEq { on, gains } => {
+                    self.lib.eq_on = on;
+                    self.lib.eq = gains;
+                    if !self.ctx.input(|i| i.pointer.any_down()) {
+                        self.lib.save(); // not on every slider tick
+                    }
+                    self.apply_audio_settings();
+                }
+                Act::ImportLibrary => self.import_library(),
                 Act::ClearHistory => {
                     self.lib.recent.clear();
                     self.lib.save();
@@ -1102,9 +1365,41 @@ impl eframe::App for App {
         self.drain_messages();
         self.poll_web();
 
-        // track ended -> next
+        // track ended -> next (unless the sleep timer said "stop after this one")
         if !self.loading && self.p_state() == PlayState::Ended {
-            self.next(true);
+            if self.sleep_track_end {
+                self.sleep_track_end = false;
+            } else {
+                self.next(true);
+            }
+        }
+        // sleep timer
+        if let Some(t) = self.sleep_at {
+            if Instant::now() >= t {
+                self.sleep_at = None;
+                if self.p_state() == PlayState::Playing {
+                    self.p_toggle();
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+        // crossfade: near the end, with the next song already downloaded, hand over early
+        if self.lib.crossfade > 0 && !self.loading && !self.web_on && !self.sleep_track_end && self.lib.repeat != 2 && !self.lib.shuffle {
+            let (pos, dur) = (self.p_pos(), self.p_dur());
+            let cf = self.lib.crossfade as f64;
+            if self.player.state() == PlayState::Playing && dur > cf * 2.0 + 2.0 && dur - pos <= cf + 0.25 && dur - pos > 0.3 {
+                if let Some(c) = self.cur {
+                    if self.queue.get(c + 1).map(|n| self.prefetch.contains_key(&n.id)).unwrap_or(false) {
+                        self.xfade = true;
+                        self.next(true);
+                    }
+                }
+            }
+        }
+        // remember what's playing, so the next start can pick it up
+        if self.last_session_save.elapsed().as_secs() >= 10 && self.cur.is_some() {
+            self.save_session();
         }
         if !self.web_on && self.player.state() == PlayState::Failed {
             if let Some(e) = self.player.take_error() {
@@ -1203,6 +1498,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_session();
         self.lib.save();
         self.web = None;
     }

@@ -33,6 +33,16 @@ enum Play<'a> {
     Radio,
 }
 
+const EQ_PRESETS: &[(&str, [f32; 10])] = &[
+    ("Flat", [0.0; 10]),
+    ("Bass boost", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Treble boost", [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 4.0, 5.0, 6.0]),
+    ("Vocal", [-2.0, -2.0, -1.0, 1.0, 3.0, 4.0, 3.0, 1.0, 0.0, -1.0]),
+    ("Rock", [4.0, 3.0, 1.0, -1.0, -2.0, -1.0, 1.0, 3.0, 4.0, 4.0]),
+    ("Electronic", [5.0, 4.0, 1.0, 0.0, -2.0, 2.0, 1.0, 2.0, 4.0, 5.0]),
+    ("Acoustic", [3.0, 3.0, 2.0, 1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 2.0]),
+];
+
 fn fmt_time(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
@@ -1547,7 +1557,14 @@ impl App {
                     self.track_list(ui, &tracks, Play::List(&tracks), kind == Kind::Album, &page.id);
                     let total: u32 = tracks.iter().filter_map(|t| t.duration).sum();
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("{} songs · {} min", tracks.len(), total / 60)).size(12.5).color(MUTED));
+                    if let Some(tok) = &page.continuation {
+                        // long playlist: keep pulling the next batch while this page is open
+                        self.ensure_more(&page.id, tok);
+                        ui.label(RichText::new(format!("{} songs so far · loading more…", tracks.len())).size(12.5).color(MUTED));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                    } else {
+                        ui.label(RichText::new(format!("{} songs · {} min", tracks.len(), total / 60)).size(12.5).color(MUTED));
+                    }
                 } else {
                     ui.label(RichText::new("No tracks found on this page.").color(MUTED));
                 }
@@ -1795,11 +1812,47 @@ impl App {
             if cur + 1 >= self.queue.len() {
                 ui.label(RichText::new("Nothing after this — more songs will be added automatically.").color(MUTED));
             }
+            const ROW: f32 = 52.0;
+            let drag_id = egui::Id::new("queue-drag");
+            let dragging: Option<usize> = ui.data(|d| d.get_temp(drag_id));
+            if self.queue.len() > cur + 2 {
+                ui.label(RichText::new("Drag a row to reorder").size(12.0).color(MUTED));
+                ui.add_space(2.0);
+            }
+            let top0 = ui.cursor().top();
+            let last = self.queue.len().saturating_sub(1);
+            let slot_at = |y: f32| -> usize { (cur + 1 + ((y - top0) / ROW).floor().max(0.0) as usize).min(last) };
             for i in cur + 1..self.queue.len() {
                 let it = &self.queue[i];
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-                if resp.hovered() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
+                if resp.drag_started() {
+                    ui.data_mut(|d| d.insert_temp(drag_id, i));
+                }
+                if dragging == Some(i) {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), with_alpha(ELEV, 150));
+                } else if resp.hovered() && dragging.is_none() {
                     ui.painter().rect_filled(rect, CornerRadius::same(8), ELEV);
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                }
+                if resp.drag_stopped() {
+                    ui.data_mut(|d| d.remove::<usize>(drag_id));
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        let to = slot_at(p.y);
+                        if to != i {
+                            self.push(Act::MoveQueue(i, to));
+                        }
+                    }
+                }
+                if dragging.is_some() && dragging != Some(i) {
+                    // insertion line: below the target row when moving down, above it when moving up
+                    if let (Some(from), Some(p)) = (dragging, ui.ctx().pointer_latest_pos()) {
+                        let to = slot_at(p.y);
+                        if to == i && to != from {
+                            let y = if to > from { rect.bottom() } else { rect.top() };
+                            ui.painter().line_segment([Pos2::new(rect.left() + 6.0, y), Pos2::new(rect.right() - 6.0, y)], Stroke::new(2.0_f32, ACCENT));
+                        }
+                    }
                 }
                 let art = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.center().y - 20.0), vec2(40.0, 40.0));
                 self.paint_art_at(ui, art, it.thumb.as_deref(), 6);
@@ -1826,6 +1879,9 @@ impl App {
                     self.push(Act::JumpQueue(i));
                 }
                 self.item_menu(&resp, it);
+            }
+            if dragging.is_some() {
+                ui.ctx().request_repaint();
             }
         });
     }
@@ -1869,6 +1925,81 @@ impl App {
                 ui.label(RichText::new("The next track is downloaded in the background while the current one plays.").color(MUTED));
             });
 
+            self.settings_card(ui, "Sleep timer", |ui| {
+                let left = self.sleep_at.map(|t| t.saturating_duration_since(std::time::Instant::now()).as_secs());
+                let status = match (left, self.sleep_track_end) {
+                    (Some(s), _) => format!("Playback pauses in {} min {:02} s.", s / 60, s % 60),
+                    (None, true) => "Playback pauses when the current song ends.".to_string(),
+                    _ => "Off. Pause playback automatically after a while.".to_string(),
+                };
+                ui.label(RichText::new(status).color(MUTED));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for m in [15u32, 30, 45, 60, 90] {
+                        if self.chip(ui, &format!("{m} min"), false).clicked() {
+                            self.push(Act::SleepIn(m));
+                        }
+                    }
+                    if self.chip(ui, "End of song", self.sleep_track_end).clicked() {
+                        self.push(Act::SleepEndOfTrack);
+                    }
+                    if (left.is_some() || self.sleep_track_end) && self.chip(ui, "Turn off", false).clicked() {
+                        self.push(Act::SleepOff);
+                    }
+                });
+            });
+
+            self.settings_card(ui, "Crossfade", |ui| {
+                ui.label(RichText::new("Blend the end of a song into the next one. Works when the next song has already downloaded (not in shuffle, not for songs played through the web player).").color(MUTED));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for s in [0u8, 2, 4, 6, 8, 12] {
+                        let label = if s == 0 { "Off".to_string() } else { format!("{s} s") };
+                        if self.chip(ui, &label, self.lib.crossfade == s).clicked() {
+                            self.push(Act::SetCrossfade(s));
+                        }
+                    }
+                });
+            });
+
+            self.settings_card(ui, "Equalizer", |ui| {
+                let mut on = self.lib.eq_on;
+                let mut gains = self.lib.eq;
+                let mut changed = false;
+                if ui.checkbox(&mut on, "Enable equalizer").changed() {
+                    changed = true;
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (name, g) in EQ_PRESETS {
+                        if self.chip(ui, name, on && gains == *g).clicked() {
+                            gains = *g;
+                            on = *name != "Flat";
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    for (b, f) in audio::EQ_FREQS.iter().enumerate() {
+                        ui.vertical(|ui| {
+                            ui.set_width(52.0);
+                            if ui.add(egui::Slider::new(&mut gains[b], -12.0..=12.0).vertical().show_value(false)).changed() {
+                                changed = true;
+                                on = true;
+                            }
+                            let lbl = if *f >= 1000.0 { format!("{}k", f / 1000.0) } else { format!("{f}") };
+                            ui.label(RichText::new(lbl).size(11.5).color(MUTED));
+                            ui.label(RichText::new(format!("{:+.0}", gains[b])).size(11.5).color(if on { TEXT } else { MUTED }));
+                        });
+                    }
+                });
+                ui.label(RichText::new("Applies to songs played natively. Bands are reduced overall when boosted, to avoid clipping.").size(12.0).color(MUTED));
+                if changed {
+                    self.push(Act::SetEq { on, gains });
+                }
+            });
+
             self.settings_card(ui, "Account", |ui| match &self.auth {
                 crate::AuthState::SignedIn(a) => {
                     ui.label(RichText::new(format!("Signed in as {}", a.name)).strong());
@@ -1894,6 +2025,34 @@ impl App {
                     if self.pill(ui, "Sign in with Google", true).clicked() {
                         self.push(Act::SignIn);
                     }
+                }
+            });
+
+            self.settings_card(ui, "Import from YouTube Music", |ui| {
+                if matches!(self.auth, crate::AuthState::SignedIn(_)) {
+                    ui.label(RichText::new("Copies your YouTube Music liked songs into Liked Songs, and your saved playlists and albums into Library. Nothing is removed, and nothing is sent back to YouTube.").color(MUTED));
+                    ui.add_space(6.0);
+                    if self.importing {
+                        ui.label(RichText::new(match &self.import_note { Some(Ok(t)) => t.clone(), _ => "Importing…".into() }).color(MUTED));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                    } else {
+                        if self.pill(ui, "Import my library", true).clicked() {
+                            self.push(Act::ImportLibrary);
+                        }
+                        match &self.import_note {
+                            Some(Ok(t)) => {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(t.clone()).color(MUTED));
+                            }
+                            Some(Err(e)) => {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(format!("Import failed: {e}")).color(Color32::from_rgb(255, 130, 130)));
+                            }
+                            None => {}
+                        }
+                    }
+                } else {
+                    ui.label(RichText::new("Sign in with Google (above) to import your liked songs, playlists and albums.").color(MUTED));
                 }
             });
 

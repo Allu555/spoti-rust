@@ -316,6 +316,25 @@ impl Client {
         parse::parse_browse(&self.music_post("browse", json!({"browseId": id}))?, &id)
     }
 
+    /// Next batch of rows for a long playlist, from `Page::continuation`.
+    pub fn browse_more(&self, token: &str) -> Result<(Vec<Item>, Option<String>)> {
+        let enc = token.replace('%', "%25").replace('+', "%2B").replace('=', "%3D");
+        let v = self
+            .with_auth(
+                self.http
+                    .post(format!("{MUSIC_BASE}/browse?ctoken={enc}&continuation={enc}&type=next&prettyPrint=false"))
+                    .header("Origin", "https://music.youtube.com")
+                    .header("User-Agent", WEB_UA)
+                    .header("Content-Type", "application/json"),
+                "https://music.youtube.com",
+            )
+            .body(json!({"context": {"client": {"clientName":"WEB_REMIX","clientVersion":WEB_REMIX_VERSION,"hl":"en","gl":"US"}}}).to_string())
+            .send()?
+            .error_for_status()?
+            .json::<Value>()?;
+        parse::parse_continuation(&v)
+    }
+
     /// The queue that follows a track (its radio), or the contents of a playlist.
     /// The first entry is the track itself.
     pub fn next(&self, video_id: Option<&str>, playlist_id: Option<&str>) -> Result<Vec<Item>> {
@@ -512,5 +531,31 @@ mod tests {
         let (good, bytes) = yt.fetch_audio("dQw4w9WgXcQ", None).expect("should recover by re-resolving");
         assert_ne!(good.url, broken, "must have asked the player endpoint again");
         assert!(bytes.len() > 1_000_000);
+    }
+}
+
+#[cfg(test)]
+mod live_paging {
+    use super::*;
+
+    /// Network: a playlist with more than ~100 tracks must page. `cargo test -p ytm -- --ignored`.
+    #[test]
+    #[ignore]
+    fn long_playlist_pages() {
+        let yt = Client::new().unwrap();
+        let page = yt.browse("PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI").expect("browse");
+        let first = page.tracks().len();
+        let mut tok = page.continuation.clone();
+        let mut total = first;
+        let mut rounds = 0;
+        while let Some(t) = tok {
+            let (items, next) = yt.browse_more(&t).expect("more");
+            total += items.len();
+            tok = next;
+            rounds += 1;
+            if rounds > 20 { break; }
+        }
+        eprintln!("first={first} total={total} rounds={rounds}");
+        assert!(rounds > 0 && total > first, "expected continuation pages");
     }
 }

@@ -24,11 +24,16 @@ pub struct Library {
     pub shuffle: bool,
     /// 0 = off, 1 = all, 2 = one
     pub repeat: u8,
+    /// Crossfade length in seconds (0 = off).
+    pub crossfade: u8,
+    pub eq_on: bool,
+    /// Gain in dB for each of the 10 equaliser bands.
+    pub eq: [f32; 10],
 }
 
 impl Default for Library {
     fn default() -> Self {
-        Self { playlists: vec![], liked: vec![], saved: vec![], recent: vec![], volume: 0.8, shuffle: false, repeat: 0 }
+        Self { playlists: vec![], liked: vec![], saved: vec![], recent: vec![], volume: 0.8, shuffle: false, repeat: 0, crossfade: 0, eq_on: false, eq: [0.0; 10] }
     }
 }
 
@@ -140,5 +145,35 @@ impl Library {
         self.recent.insert(0, item.clone());
         self.recent.truncate(100);
         self.save();
+    }
+}
+
+/// What was playing when the app closed, so the next start can pick up where it left off.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Session {
+    pub queue: Vec<Item>,
+    pub cur: usize,
+    pub pos: f64,
+}
+
+fn session_path() -> PathBuf {
+    data_dir().join("session.json")
+}
+
+impl Session {
+    pub fn load() -> Option<Session> {
+        let s: Session = std::fs::read_to_string(session_path()).ok().and_then(|s| serde_json::from_str(&s).ok())?;
+        (s.cur < s.queue.len()).then_some(s)
+    }
+
+    pub fn save(&self) {
+        let _ = std::fs::create_dir_all(data_dir());
+        if let Ok(s) = serde_json::to_string(self) {
+            let tmp = session_path().with_extension("tmp");
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(&tmp, session_path());
+            }
+        }
     }
 }
