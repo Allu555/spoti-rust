@@ -431,7 +431,7 @@ impl App {
                 ui.painter().rect_filled(pill, CornerRadius::same(22), bar());
                 ui.painter().rect_stroke(pill, CornerRadius::same(22), Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
                 let left_w = 300.0;
-                let right_w = 278.0;
+                let right_w = 336.0;
                 let mid_w = (full.width() - left_w - right_w - 32.0).max(280.0);
 
                 // left: now playing
