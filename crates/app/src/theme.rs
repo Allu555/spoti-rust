@@ -490,6 +490,13 @@ pub fn icon_lyrics_bubble(p: &Painter, c: Pos2, s: f32, color: Color32) {
     p.line_segment([c + vec2(-s * 0.48, s * 0.12), c + vec2(s * 0.25, s * 0.12)], st);
 }
 
+/// A screen with a play triangle: "watch the video".
+pub fn icon_video(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    let r = Rect::from_center_size(c, vec2(s * 2.5, s * 1.9));
+    p.rect_stroke(r, CornerRadius::same((s * 0.45) as u8), Stroke::new(1.6_f32, color), egui::StrokeKind::Inside);
+    tri(p, c + vec2(s * 0.08, 0.0), s * 0.62, color, true);
+}
+
 pub fn icon_more(p: &Painter, c: Pos2, s: f32, color: Color32) {
     icon_more_anim(p, c, s, color, 0.0, 0.0);
 }

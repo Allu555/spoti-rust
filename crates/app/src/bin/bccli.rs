@@ -18,6 +18,10 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        "video" => {
+            // bccli video <title> <artist>
+            println!("{:?}", yt.music_video(&args[1], &args[2])?);
+        }
         "probe-web" => {
             yt.set_auth(secure::load()?);
             println!("signed_in={}", yt.is_signed_in());

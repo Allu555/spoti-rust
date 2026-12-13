@@ -570,6 +570,22 @@ pub fn parse_suggestions(v: &Value) -> Vec<String> {
     found.iter().map(|s| runs_text(&s["suggestion"])).filter(|s| !s.is_empty()).collect()
 }
 
+/// The official music videos (OMV) in a search response, best-ranked first.
+pub fn music_video_ids(v: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    find_all_key(v, "watchEndpoint", &mut found);
+    let mut out: Vec<String> = Vec::new();
+    for w in found {
+        let t = w["watchEndpointMusicSupportedConfigs"]["watchEndpointMusicConfig"]["musicVideoType"].as_str();
+        if let (Some("MUSIC_VIDEO_TYPE_OMV"), Some(id)) = (t, w["videoId"].as_str()) {
+            if !out.iter().any(|o| o == id) {
+                out.push(id.to_string());
+            }
+        }
+    }
+    out
+}
+
 pub fn parse_next(v: &Value) -> Result<Vec<Item>> {
     check_envelope(v, "next")?;
     let mut panels = Vec::new();
@@ -794,6 +810,12 @@ mod tests {
             assert!(labels.contains(&m), "missing mood chip {m}: {labels:?}");
         }
         assert!(h.shelves.iter().all(|s| !s.items.is_empty() && !s.title.is_empty()));
+    }
+
+    #[test]
+    fn music_videos_in_search() {
+        assert_eq!(music_video_ids(&fixture("search_all.json")), vec!["HhZaHf8RP6g".to_string()]);
+        assert!(music_video_ids(&fixture("search_songs.json")).is_empty());
     }
 
     #[test]

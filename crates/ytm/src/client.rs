@@ -359,6 +359,20 @@ impl Client {
         parse::parse_next(&self.music_post("next", body)?)
     }
 
+    /// The id of this song's official music video, if YouTube Music has one. Found by searching
+    /// for the song and accepting only a video whose title and artist match, so a cover or a
+    /// different song's video is never offered.
+    pub fn music_video(&self, title: &str, artist: &str) -> Result<Option<String>> {
+        let v = self.music_post("search", json!({"query": format!("{title} {artist}")}))?;
+        let ids = parse::music_video_ids(&v);
+        let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect::<String>();
+        let (t, a) = (norm(title), norm(artist.split(',').next().unwrap_or("")));
+        let items: Vec<Item> = parse::parse_search(&v)?.into_iter().flat_map(|s| s.items).collect();
+        Ok(ids.into_iter().find(|id| {
+            items.iter().any(|i| &i.id == id && norm(&i.title).contains(t.trim()) && norm(&i.subtitle).contains(a.trim()))
+        }))
+    }
+
     // ───────────────────────────── streaming ─────────────────────────────
 
     /// Ask the player endpoint for a direct audio URL. Cached until it nearly expires.

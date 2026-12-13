@@ -12,6 +12,8 @@ mod tray;
 mod views;
 mod web;
 #[cfg(windows)]
+mod videochild;
+#[cfg(windows)]
 mod webchild;
 
 use audio::State as PlayState;
@@ -99,6 +101,8 @@ pub enum Act {
     SetDiscord(bool),
     SetDiscordId(String),
     Quit,
+    /// Open (or close) the official music video for the current song.
+    WatchVideo,
 }
 
 #[derive(Clone)]
@@ -115,6 +119,8 @@ pub enum AuthState {
 pub enum Msg {
     HomePart(usize, Result<Vec<Shelf>, String>),
     HomeChips(Vec<MoodChip>),
+    /// (track id, its music video id if there is one)
+    Video(String, Result<Option<String>, String>),
     Mood(String, Result<Vec<Shelf>, String>),
     Categories(Result<Vec<Category>, String>),
     CatShelves(String, Result<Vec<Shelf>, String>),
@@ -238,6 +244,13 @@ pub struct App {
     discord: Option<discord::Discord>,
     rpc_key: Option<(String, bool)>,
     rpc_start: Option<f64>,
+    /// The music-video window process, while it is open.
+    video: Option<std::process::Child>,
+    /// Looking up the current song's video.
+    pub video_busy: bool,
+    /// Music was playing when the video opened, so resume it when the video closes.
+    video_resume: bool,
+    video_ids: HashMap<String, Option<String>>,
 }
 
 /// Follows the music's bass so visuals can pulse with it.
@@ -336,6 +349,10 @@ impl App {
             discord: None,
             rpc_key: None,
             rpc_start: None,
+            video: None,
+            video_busy: false,
+            video_resume: false,
+            video_ids: HashMap::new(),
         };
         theme::set_theme(app.lib.accent, app.lib.oled);
         theme::apply(&cc.egui_ctx);
@@ -715,6 +732,18 @@ impl App {
                     })
                 }
                 Msg::HomeChips(c) => *self.home_chips.borrow_mut() = c,
+                Msg::Video(track, r) => {
+                    self.video_busy = false;
+                    match r {
+                        Ok(v) => {
+                            self.video_ids.insert(track.clone(), v.clone());
+                            if self.now.as_ref().map(|n| n.id == track).unwrap_or(false) {
+                                self.open_video(v);
+                            }
+                        }
+                        Err(e) => self.error = Some(format!("Couldn't look up the video: {e}")),
+                    }
+                }
                 Msg::Mood(k, r) => {
                     self.mood_feeds.borrow_mut().insert(k, match r {
                         Ok(v) => Load::Ready(Arc::new(v)),
@@ -1481,11 +1510,71 @@ impl App {
                     self.lib.discord_app_id = id;
                     self.lib.save();
                 }
+                Act::WatchVideo => self.watch_video(),
                 Act::Quit => {
                     self.quitting = true;
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+        }
+    }
+
+    pub fn video_open(&self) -> bool {
+        self.video.is_some()
+    }
+
+    fn close_video(&mut self) {
+        if let Some(mut c) = self.video.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    fn watch_video(&mut self) {
+        if self.video.is_some() {
+            self.close_video();
+            self.after_video();
+            return;
+        }
+        let Some(n) = self.now.clone() else { return };
+        if self.video_busy {
+            return;
+        }
+        if let Some(v) = self.video_ids.get(&n.id).cloned() {
+            self.open_video(v);
+            return;
+        }
+        self.video_busy = true;
+        let (title, artist) = (n.title.clone(), n.artist_line());
+        self.spawn(move |yt, tx| {
+            let r = yt.music_video(&title, &artist).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Video(n.id, r));
+        });
+    }
+
+    fn open_video(&mut self, id: Option<String>) {
+        let Some(id) = id else {
+            self.error = Some("No official music video found for this song.".into());
+            return;
+        };
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap_or_default());
+        cmd.arg("--video-window").arg(&id).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        match cmd.spawn() {
+            Ok(child) => {
+                // the video has its own sound: park the music until it is closed
+                self.video_resume = self.p_state() == PlayState::Playing;
+                if self.video_resume {
+                    self.p_toggle();
+                }
+                self.video = Some(child);
+            }
+            Err(e) => self.error = Some(format!("Couldn't open the video window: {e}")),
+        }
+    }
+
+    fn after_video(&mut self) {
+        if std::mem::take(&mut self.video_resume) && self.p_state() == PlayState::Paused {
+            self.p_toggle();
         }
     }
 
@@ -1680,6 +1769,14 @@ impl eframe::App for App {
             }
         }
 
+        if let Some(c) = &mut self.video {
+            if matches!(c.try_wait(), Ok(Some(_))) {
+                self.video = None;
+                self.after_video();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
         self.drive_tray(ctx);
         self.draw(ctx);
 
@@ -1716,6 +1813,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_session();
         self.lib.save();
+        self.close_video();
         self.web = None;
     }
 }
@@ -1728,6 +1826,10 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--login-window") {
         std::process::exit(login::run());
+    }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--video-window") {
+        std::process::exit(videochild::run(&std::env::args().nth(2).unwrap_or_default()));
     }
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--web-player") {

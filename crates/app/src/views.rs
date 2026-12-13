@@ -501,7 +501,7 @@ impl App {
                                     self.push(Act::ToggleNowPlaying);
                                 }
                             }
-                            for (kind, active) in [(1, self.route == Route::Queue), (0, self.show_lyrics.get())] {
+                            for (kind, active) in [(1, self.route == Route::Queue), (0, self.show_lyrics.get()), (2, self.video_open() || self.video_busy)] {
                                 let (br, bresp) = ui.allocate_exact_size(vec2(32.0, 30.0), Sense::click());
                                 let f = fx(ui, &bresp);
                                 let (at, bump) = toggle_anim(ui.ctx(), bresp.id.with("on"), active, 0.2);
@@ -509,13 +509,21 @@ impl App {
                                 let col = mix(mix(MUTED, Color32::WHITE, f.h), Color32::WHITE, at);
                                 let ic = br.center() - vec2(0.0, f.h);
                                 let sz = 7.5 * f.sc * (1.0 + 0.2 * bump);
-                                if kind == 1 {
-                                    icon_queue(ui.painter(), ic, sz, col);
-                                } else {
-                                    icon_lyrics_bubble(ui.painter(), ic, sz, col);
+                                match kind {
+                                    1 => icon_queue(ui.painter(), ic, sz, col),
+                                    2 => icon_video(ui.painter(), ic, sz, col),
+                                    _ => icon_lyrics_bubble(ui.painter(), ic, sz, col),
                                 }
+                                if kind == 2 && self.now.is_none() {
+                                    continue;
+                                }
+                                let bresp = if kind == 2 { bresp.on_hover_text(if self.video_open() { "Close the music video" } else { "Watch the music video" }) } else { bresp };
                                 if bresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                    self.push(if kind == 1 { Act::Open(Route::Queue, None) } else { Act::ToggleLyrics });
+                                    self.push(match kind {
+                                        1 => Act::Open(Route::Queue, None),
+                                        2 => Act::WatchVideo,
+                                        _ => Act::ToggleLyrics,
+                                    });
                                 }
                             }
                         });
