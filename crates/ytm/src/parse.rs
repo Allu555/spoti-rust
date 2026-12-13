@@ -454,7 +454,21 @@ pub fn parse_home(v: &Value) -> Result<Home> {
                 .as_str()
         })
         .map(String::from);
-    Ok(Home { shelves, continuation })
+    let chips = v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]
+        ["header"]["chipCloudRenderer"]["chips"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    let c = &c["chipCloudChipRenderer"];
+                    let label = c["text"]["runs"][0]["text"].as_str()?;
+                    let params = c["navigationEndpoint"]["browseEndpoint"]["params"].as_str()?;
+                    Some(MoodChip { label: label.to_string(), params: params.to_string() })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Home { shelves, continuation, chips })
 }
 
 pub fn parse_search(v: &Value) -> Result<Vec<Shelf>> {
@@ -775,6 +789,10 @@ mod tests {
         let h = parse_home(&fixture("home.json")).unwrap();
         assert!(h.shelves.len() >= 2, "{}", h.shelves.len());
         assert!(h.continuation.is_some(), "home should offer a continuation");
+        let labels: Vec<_> = h.chips.iter().map(|c| c.label.as_str()).collect();
+        for m in ["Relax", "Energize", "Workout", "Focus", "Commute"] {
+            assert!(labels.contains(&m), "missing mood chip {m}: {labels:?}");
+        }
         assert!(h.shelves.iter().all(|s| !s.items.is_empty() && !s.title.is_empty()));
     }
 

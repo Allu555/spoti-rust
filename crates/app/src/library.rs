@@ -29,11 +29,20 @@ pub struct Library {
     pub eq_on: bool,
     /// Gain in dB for each of the 10 equaliser bands.
     pub eq: [f32; 10],
+    /// Custom accent colour (None = the default soft white).
+    pub accent: Option<[u8; 3]>,
+    /// Pure black surfaces for OLED screens.
+    pub oled: bool,
+    /// The window's close button hides to the tray instead of quitting.
+    pub close_to_tray: bool,
+    pub discord_on: bool,
+    /// Discord application (client) id the presence is published under.
+    pub discord_app_id: String,
 }
 
 impl Default for Library {
     fn default() -> Self {
-        Self { playlists: vec![], liked: vec![], saved: vec![], recent: vec![], volume: 0.8, shuffle: false, repeat: 0, crossfade: 0, eq_on: false, eq: [0.0; 10] }
+        Self { playlists: vec![], liked: vec![], saved: vec![], recent: vec![], volume: 0.8, shuffle: false, repeat: 0, crossfade: 0, eq_on: false, eq: [0.0; 10], accent: None, oled: false, close_to_tray: true, discord_on: false, discord_app_id: String::new() }
     }
 }
 

@@ -102,6 +102,14 @@ pub struct Category {
 pub struct Home {
     pub shelves: Vec<Shelf>,
     pub continuation: Option<String>,
+    /// The mood pills at the top of the feed ("Relax", "Workout"...), each with its browse `params`.
+    pub chips: Vec<MoodChip>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoodChip {
+    pub label: String,
+    pub params: String,
 }
 
 /// What the player endpoint told us about how to fetch the audio.

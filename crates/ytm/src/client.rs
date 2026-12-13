@@ -241,6 +241,11 @@ impl Client {
         parse::parse_home(&self.music_post("browse", json!({"browseId": "FEmusic_home"}))?)
     }
 
+    /// The home feed re-ranked for a mood pill (`params` from [`Home::chips`]).
+    pub fn home_mood(&self, params: &str) -> Result<Home> {
+        parse::parse_home(&self.music_post("browse", json!({"browseId": "FEmusic_home", "params": params}))?)
+    }
+
     pub fn home_more(&self, token: &str) -> Result<Home> {
         let enc = token.replace('%', "%25").replace('+', "%2B").replace('=', "%3D");
         let v = self

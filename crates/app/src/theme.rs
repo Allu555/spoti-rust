@@ -3,44 +3,94 @@
 
 use eframe::egui::{self, epaint, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke};
 
-pub const BG: Color32 = Color32::from_rgb(31, 31, 31);
-pub const SIDEBAR: Color32 = Color32::from_rgb(35, 35, 36);
-pub const BAR: Color32 = Color32::from_rgb(52, 52, 54);
-pub const ELEV: Color32 = Color32::from_rgb(45, 45, 46);
-pub const HOVER: Color32 = Color32::from_rgb(64, 64, 66);
-/// Sidebar icon colour, as on music.apple.com.
-pub const SIDE_ICON: Color32 = Color32::from_rgb(90, 200, 245);
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+/// Default accent: the soft white the app has always used.
+pub const DEFAULT_ACCENT: [u8; 3] = [236, 236, 240];
+static ACCENT_RGB: AtomicU32 = AtomicU32::new(0x00EC_ECF0);
+static OLED_ON: AtomicBool = AtomicBool::new(false);
+static CUSTOM_ACCENT: AtomicBool = AtomicBool::new(false);
+
+/// Install the user's theme choice. Call [`apply`] afterwards so egui's own widgets follow.
+pub fn set_theme(accent: Option<[u8; 3]>, oled: bool) {
+    let a = accent.unwrap_or(DEFAULT_ACCENT);
+    ACCENT_RGB.store(u32::from_be_bytes([0, a[0], a[1], a[2]]), Ordering::Relaxed);
+    CUSTOM_ACCENT.store(accent.is_some(), Ordering::Relaxed);
+    OLED_ON.store(oled, Ordering::Relaxed);
+}
+
+fn oled() -> bool {
+    OLED_ON.load(Ordering::Relaxed)
+}
+
+fn surface(normal: (u8, u8, u8), black: (u8, u8, u8)) -> Color32 {
+    let (r, g, b) = if oled() { black } else { normal };
+    Color32::from_rgb(r, g, b)
+}
+
+pub fn bg() -> Color32 {
+    surface((31, 31, 31), (0, 0, 0))
+}
+pub fn sidebar() -> Color32 {
+    surface((35, 35, 36), (0, 0, 0))
+}
+pub fn bar() -> Color32 {
+    surface((52, 52, 54), (14, 14, 14))
+}
+pub fn elev() -> Color32 {
+    surface((45, 45, 46), (18, 18, 18))
+}
+pub fn hover() -> Color32 {
+    surface((64, 64, 66), (36, 36, 38))
+}
 pub const BORDER: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
 pub const BORDER_STRONG: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
-/// Apple Music's red, used the way Apple does: icons, the current track, the primary action.
-pub const ACCENT: Color32 = Color32::from_rgb(236, 236, 240);
-pub const ACCENT_HI: Color32 = Color32::from_rgb(255, 255, 255);
+
+/// Highlights: icons, the current track, the primary action.
+pub fn accent() -> Color32 {
+    let [_, r, g, b] = ACCENT_RGB.load(Ordering::Relaxed).to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+/// The accent lifted towards white, for hover states.
+pub fn accent_hi() -> Color32 {
+    mix(accent(), Color32::WHITE, 0.55)
+}
+/// Black or white, whichever reads on top of the accent.
+pub fn on_accent() -> Color32 {
+    let c = accent();
+    let lum = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
+    if lum > 150.0 { Color32::BLACK } else { Color32::WHITE }
+}
+/// Sidebar icon colour: Apple Music's blue until the user picks an accent of their own.
+pub fn side_icon() -> Color32 {
+    if CUSTOM_ACCENT.load(Ordering::Relaxed) { accent() } else { Color32::from_rgb(90, 200, 245) }
+}
 pub const TEXT: Color32 = Color32::from_rgb(242, 242, 242);
 pub const MUTED: Color32 = Color32::from_rgb(152, 152, 157);
 
 pub fn apply(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = BAR;
-    v.extreme_bg_color = ELEV;
-    v.faint_bg_color = ELEV;
+    v.panel_fill = bg();
+    v.window_fill = bar();
+    v.extreme_bg_color = elev();
+    v.faint_bg_color = elev();
     v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = Color32::from_rgb(120, 30, 45);
+    v.selection.bg_fill = if CUSTOM_ACCENT.load(Ordering::Relaxed) { mix(bg(), accent(), 0.45) } else { Color32::from_rgb(120, 30, 45) };
     v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    v.hyperlink_color = ACCENT_HI;
+    v.hyperlink_color = accent_hi();
     v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(10);
     v.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
         w.corner_radius = CornerRadius::same(8);
     }
-    v.widgets.noninteractive.bg_fill = ELEV;
-    v.widgets.inactive.bg_fill = ELEV;
-    v.widgets.inactive.weak_bg_fill = ELEV;
-    v.widgets.hovered.bg_fill = HOVER;
-    v.widgets.hovered.weak_bg_fill = HOVER;
-    v.widgets.active.bg_fill = HOVER;
-    v.widgets.active.weak_bg_fill = HOVER;
+    v.widgets.noninteractive.bg_fill = elev();
+    v.widgets.inactive.bg_fill = elev();
+    v.widgets.inactive.weak_bg_fill = elev();
+    v.widgets.hovered.bg_fill = hover();
+    v.widgets.hovered.weak_bg_fill = hover();
+    v.widgets.active.bg_fill = hover();
+    v.widgets.active.weak_bg_fill = hover();
     v.widgets.noninteractive.bg_stroke = Stroke::NONE;
     v.widgets.inactive.bg_stroke = Stroke::NONE;
     ctx.set_visuals(v);
@@ -190,7 +240,7 @@ pub fn with_alpha(c: Color32, a: u8) -> Color32 {
 
 /// Darken a colour so white text stays readable on it.
 pub fn tint(c: Color32) -> Color32 {
-    mix(c, BG, 0.52)
+    mix(c, bg(), 0.52)
 }
 
 /// Draw a texture cropped to a centred square with rounded corners.
@@ -222,11 +272,11 @@ pub fn paint_art_cover(painter: &Painter, rect: Rect, tex: &egui::TextureHandle,
 }
 
 pub fn placeholder(painter: &Painter, rect: Rect, radius: u8) {
-    painter.rect_filled(rect, CornerRadius::same(radius), ELEV);
+    painter.rect_filled(rect, CornerRadius::same(radius), elev());
     // a small music note
     let c = rect.center();
     let s = rect.width().min(rect.height()) * 0.18;
-    let col = HOVER;
+    let col = hover();
     painter.circle_filled(c + vec2(-s * 0.5, s), s * 0.55, col);
     painter.line_segment([c + vec2(0.0, s), c + vec2(0.0, -s * 1.4)], Stroke::new(s * 0.3, col));
     painter.line_segment([c + vec2(0.0, -s * 1.4), c + vec2(s * 0.9, -s * 0.8)], Stroke::new(s * 0.3, col));

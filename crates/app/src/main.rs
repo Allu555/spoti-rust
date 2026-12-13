@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod discord;
 mod images;
 mod library;
 #[cfg(windows)]
@@ -7,6 +8,7 @@ mod login;
 mod media;
 mod secure;
 mod theme;
+mod tray;
 mod views;
 mod web;
 #[cfg(windows)]
@@ -20,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
-use ytm::{Category, Item, Kind, Lyrics, Page, SearchFilter, Shelf};
+use ytm::{Category, Item, Kind, Lyrics, MoodChip, Page, SearchFilter, Shelf};
 
 #[derive(Clone)]
 pub enum Load<T> {
@@ -89,6 +91,14 @@ pub enum Act {
     SetCrossfade(u8),
     SetEq { on: bool, gains: [f32; 10] },
     ImportLibrary,
+    /// Pick a mood pill on Home (None = back to the full feed).
+    SetMood(Option<String>),
+    SetAccent(Option<[u8; 3]>),
+    SetOled(bool),
+    SetCloseToTray(bool),
+    SetDiscord(bool),
+    SetDiscordId(String),
+    Quit,
 }
 
 #[derive(Clone)]
@@ -104,6 +114,8 @@ pub enum AuthState {
 
 pub enum Msg {
     HomePart(usize, Result<Vec<Shelf>, String>),
+    HomeChips(Vec<MoodChip>),
+    Mood(String, Result<Vec<Shelf>, String>),
     Categories(Result<Vec<Category>, String>),
     CatShelves(String, Result<Vec<Shelf>, String>),
     Search(String, SearchFilter, Result<Vec<Shelf>, String>),
@@ -172,6 +184,11 @@ pub struct App {
 
     // data caches (filled lazily from inside draw, hence RefCell)
     pub home: RefCell<[Option<Load<Arc<Vec<Shelf>>>>; HOME_PARTS]>,
+    /// Mood pills offered by the home feed.
+    pub home_chips: RefCell<Vec<MoodChip>>,
+    /// The mood pill that filters Home, if any.
+    pub mood: RefCell<Option<String>>,
+    pub mood_feeds: RefCell<HashMap<String, Load<Arc<Vec<Shelf>>>>>,
     pub cats: RefCell<Option<Load<Arc<Vec<Category>>>>>,
     pub cat_shelves: RefCell<HashMap<String, Load<Arc<Vec<Shelf>>>>>,
     pub search: RefCell<HashMap<(String, SearchFilter), Load<Arc<Vec<Shelf>>>>>,
@@ -215,6 +232,12 @@ pub struct App {
     /// (id of the song that is current, time it became current) for the track-change animations.
     track_anim: RefCell<(String, f64)>,
     beat_state: Cell<Beat>,
+    tray: Option<tray::Tray>,
+    /// The user chose Quit (tray menu): let the close request through.
+    quitting: bool,
+    discord: Option<discord::Discord>,
+    rpc_key: Option<(String, bool)>,
+    rpc_start: Option<f64>,
 }
 
 /// Follows the music's bass so visuals can pulse with it.
@@ -272,6 +295,9 @@ impl App {
             pending_play: None,
             rng: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1,
             home: RefCell::new(Default::default()),
+            home_chips: RefCell::new(vec![]),
+            mood: RefCell::new(None),
+            mood_feeds: RefCell::new(HashMap::new()),
             cats: RefCell::new(None),
             cat_shelves: RefCell::new(HashMap::new()),
             search: RefCell::new(HashMap::new()),
@@ -305,7 +331,14 @@ impl App {
             page_anim: Cell::new((0, 0.0)),
             track_anim: RefCell::new((String::new(), 0.0)),
             beat_state: Cell::new(Beat::default()),
+            tray: tray::Tray::new(cc),
+            quitting: false,
+            discord: None,
+            rpc_key: None,
+            rpc_start: None,
         };
+        theme::set_theme(app.lib.accent, app.lib.oled);
+        theme::apply(&cc.egui_ctx);
         app.apply_audio_settings();
         app.restore_playback();
         app.restore_session();
@@ -449,7 +482,10 @@ impl App {
             home[part] = Some(Load::Loading);
             self.spawn(move |yt, tx| {
                 let r = match part {
-                    0 => yt.home().map(|h| h.shelves),
+                    0 => yt.home().map(|h| {
+                        let _ = tx.send(Msg::HomeChips(h.chips));
+                        h.shelves
+                    }),
                     1 => yt.shelves("FEmusic_explore", None),
                     2 => yt.shelves("FEmusic_charts", None),
                     _ => yt.shelves("FEmusic_new_releases_albums", None),
@@ -677,6 +713,13 @@ impl App {
                         Ok(v) => Load::Ready(Arc::new(v)),
                         Err(e) => Load::Failed(e),
                     })
+                }
+                Msg::HomeChips(c) => *self.home_chips.borrow_mut() = c,
+                Msg::Mood(k, r) => {
+                    self.mood_feeds.borrow_mut().insert(k, match r {
+                        Ok(v) => Load::Ready(Arc::new(v)),
+                        Err(e) => Load::Failed(e),
+                    });
                 }
                 Msg::Categories(r) => {
                     *self.cats.borrow_mut() = Some(match r {
@@ -1401,7 +1444,108 @@ impl App {
                 }
                 Act::RefreshHome => {
                     *self.home.borrow_mut() = Default::default();
+                    self.mood_feeds.borrow_mut().clear();
                 }
+                Act::SetMood(m) => {
+                    if let Some(label) = &m {
+                        let params = self.home_chips.borrow().iter().find(|c| &c.label == label).map(|c| c.params.clone());
+                        let have = self.mood_feeds.borrow().contains_key(label);
+                        if let (Some(params), false) = (params, have) {
+                            self.mood_feeds.borrow_mut().insert(label.clone(), Load::Loading);
+                            let label = label.clone();
+                            self.spawn(move |yt, tx| {
+                                let r = yt.home_mood(&params).map(|h| h.shelves).map_err(|e| format!("{e:#}"));
+                                let _ = tx.send(Msg::Mood(label, r));
+                            });
+                        }
+                    }
+                    *self.mood.borrow_mut() = m;
+                }
+                Act::SetAccent(c) => {
+                    self.lib.accent = c;
+                    self.restyle();
+                }
+                Act::SetOled(on) => {
+                    self.lib.oled = on;
+                    self.restyle();
+                }
+                Act::SetCloseToTray(on) => {
+                    self.lib.close_to_tray = on;
+                    self.lib.save();
+                }
+                Act::SetDiscord(on) => {
+                    self.lib.discord_on = on;
+                    self.lib.save();
+                }
+                Act::SetDiscordId(id) => {
+                    self.lib.discord_app_id = id;
+                    self.lib.save();
+                }
+                Act::Quit => {
+                    self.quitting = true;
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    fn restyle(&self) {
+        theme::set_theme(self.lib.accent, self.lib.oled);
+        theme::apply(&self.ctx);
+        self.lib.save();
+    }
+
+    /// Tray menu commands, close-to-tray, and the tooltip/menu state.
+    fn drive_tray(&mut self, ctx: &egui::Context) {
+        let Some(tray) = &self.tray else { return };
+        for cmd in tray.poll() {
+            self.acts.borrow_mut().push(match cmd {
+                tray::TrayCmd::Toggle => Act::Toggle,
+                tray::TrayCmd::Next => Act::Next,
+                tray::TrayCmd::Prev => Act::Prev,
+                tray::TrayCmd::Quit => Act::Quit,
+            });
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.lib.close_to_tray && !self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            tray.hide_window();
+        } else if ctx.input(|i| i.viewport().focused) == Some(true) {
+            tray.note_shown();
+        }
+    }
+
+    /// Publish what's playing to Discord (or take it down).
+    fn drive_discord(&mut self, st: PlayState, pos: f64, dur: f64) {
+        let id = self.lib.discord_app_id.trim().to_string();
+        if !self.lib.discord_on || id.is_empty() {
+            self.discord = None;
+            self.rpc_key = None;
+            return;
+        }
+        if self.discord.as_ref().map(|d| d.app_id != id).unwrap_or(true) {
+            self.discord = Some(discord::Discord::start(&id));
+            self.rpc_key = None;
+        }
+        let presence = match (&self.now, st) {
+            (Some(n), PlayState::Playing | PlayState::Paused) => Some(discord::Presence {
+                title: n.title.clone(),
+                artist: n.artist_line(),
+                album: n.album.clone(),
+                cover: n.thumb.clone(),
+                // the position changes every frame; only the moment it started matters, so round it
+                // to the second and let Discord's own clock run the bar
+                progress: (st == PlayState::Playing).then(|| (pos.floor(), dur.floor())),
+            }),
+            _ => None,
+        };
+        if let Some(d) = &self.discord {
+            // Only send on a real change (track, pause/play, or a seek): `pos` is compared coarsely.
+            let key = presence.as_ref().map(|p| (p.title.clone(), p.progress.is_some()));
+            let seeked = self.rpc_start.map(|s| (s - (now_secs() - pos)).abs() > 2.5).unwrap_or(true);
+            if key != self.rpc_key || (presence.as_ref().map(|p| p.progress.is_some()).unwrap_or(false) && seeked) {
+                self.rpc_key = key;
+                self.rpc_start = Some(now_secs() - pos);
+                d.set(presence);
             }
         }
     }
@@ -1536,6 +1680,7 @@ impl eframe::App for App {
             }
         }
 
+        self.drive_tray(ctx);
         self.draw(ctx);
 
         let acts = std::mem::take(&mut *self.acts.borrow_mut());
@@ -1544,6 +1689,13 @@ impl eframe::App for App {
         let (st, pos, dur) = (self.p_state(), self.p_pos(), self.p_dur());
         if let Some(media) = &mut self.media {
             media.sync(self.now.as_ref(), st, pos, dur);
+        }
+
+        let playing = st == PlayState::Playing;
+        self.drive_discord(st, pos, dur);
+        if let Some(tray) = &mut self.tray {
+            let tip = self.now.as_ref().map(|n| format!("{} — {}", n.title, n.artist_line())).unwrap_or_default();
+            tray.sync(playing, &tip);
         }
 
         // keep the clock moving while audio plays
@@ -1566,6 +1718,10 @@ impl eframe::App for App {
         self.lib.save();
         self.web = None;
     }
+}
+
+fn now_secs() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 fn main() -> eframe::Result {
